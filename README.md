@@ -83,3 +83,7 @@ flutter test --dart-define=CHORDPROSETLISTS_SAMPLE_FOLDER=/home/hydrologis/TMP/S
 ```
 
 The optional SongBook test checks the supplied sample collection against an isolated cache.
+
+## License
+
+chordprosetlists is released under the [BSD Zero Clause License (0BSD)](LICENSE).

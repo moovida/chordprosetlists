@@ -1,0 +1,31 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "chordprosetlists (Linux)",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "flutter run -d linux --debug -t lib/main.dart",
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "GSETTINGS_SCHEMA_DIR": "/usr/share/glib-2.0/schemas",
+        "GTK_PATH": "",
+        "XDG_DATA_DIRS": "/usr/local/share:/usr/share"
+      }
+    },
+    {
+      "name": "chordprosetlists (Linux, Dart debugger)",
+      "type": "dart",
+      "request": "launch",
+      "program": "${workspaceFolder}/lib/main.dart",
+      "cwd": "${workspaceFolder}",
+      "deviceId": "linux",
+      "flutterMode": "debug",
+      "env": {
+        "GSETTINGS_SCHEMA_DIR": "/usr/share/glib-2.0/schemas",
+        "GTK_PATH": "",
+        "XDG_DATA_DIRS": "/usr/local/share:/usr/share"
+      }
+    }
+  ]
+}

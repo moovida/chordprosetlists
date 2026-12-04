@@ -1,7 +1,9 @@
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'chordpro.dart';
+import 'editor.dart';
 import 'library.dart';
 import 'performance.dart';
 import 'theme.dart';
@@ -11,38 +13,18 @@ void main() {
   runApp(const ChordProSetlistsApp());
 }
 
-class ChordProSetlistsApp extends StatelessWidget {
+class ChordProSetlistsApp extends StatefulWidget {
   const ChordProSetlistsApp({super.key, this.library});
   final Library? library;
 
   @override
-  Widget build(BuildContext context) => MaterialApp(
-    title: 'chordprosetlists',
-    debugShowCheckedModeBanner: false,
-    theme: chordProSetlistsTheme(),
-    home: _Workspace(library: library),
-  );
+  State<ChordProSetlistsApp> createState() => _ChordProSetlistsAppState();
 }
 
-enum _View { songs, sets }
-
-enum _SetAction { rename, duplicate, delete }
-
-class _Workspace extends StatefulWidget {
-  const _Workspace({this.library});
-  final Library? library;
-
-  @override
-  State<_Workspace> createState() => _WorkspaceState();
-}
-
-class _WorkspaceState extends State<_Workspace> {
+class _ChordProSetlistsAppState extends State<ChordProSetlistsApp> {
   late final _library = widget.library ?? Library();
-  final _search = TextEditingController();
-  _View _view = _View.songs;
-  Setlist? _selected;
-  String _query = '';
-  String _sort = 'Title';
+  late final _lightTheme = chordProSetlistsTheme(Brightness.light);
+  late final _darkTheme = chordProSetlistsTheme(Brightness.dark);
 
   @override
   void initState() {
@@ -52,8 +34,47 @@ class _WorkspaceState extends State<_Workspace> {
 
   @override
   void dispose() {
-    _search.dispose();
     if (widget.library == null) _library.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<ThemeMode>(
+    valueListenable: _library.appearance,
+    builder: (context, mode, _) => MaterialApp(
+      title: 'chordprosetlists',
+      debugShowCheckedModeBanner: false,
+      theme: _lightTheme,
+      darkTheme: _darkTheme,
+      themeMode: mode,
+      home: _Workspace(library: _library),
+    ),
+  );
+}
+
+enum _View { songs, sets }
+
+enum _SetAction { rename, duplicate, delete }
+
+class _Workspace extends StatefulWidget {
+  const _Workspace({required this.library});
+  final Library library;
+
+  @override
+  State<_Workspace> createState() => _WorkspaceState();
+}
+
+class _WorkspaceState extends State<_Workspace> {
+  Library get _library => widget.library;
+  final _search = TextEditingController();
+  _View _view = _View.songs;
+  Setlist? _selected;
+  String _query = '';
+  String _sort = 'Title';
+
+  @override
+  void dispose() {
+    _search.dispose();
     super.dispose();
   }
 
@@ -99,6 +120,8 @@ class _WorkspaceState extends State<_Workspace> {
                         source: _library.source.label,
                         busy: _library.busy,
                         onSource: _showSources,
+                        appearance: _library.appearance.value,
+                        onAppearance: _library.setThemeMode,
                       ),
                       if (_library.busy)
                         const LinearProgressIndicator(minHeight: 2),
@@ -135,7 +158,7 @@ class _WorkspaceState extends State<_Workspace> {
           bottomNavigationBar: wide
               ? null
               : NavigationBar(
-                  height: 66,
+                  height: constraints.maxHeight < 420 ? 54 : 66,
                   selectedIndex: _view.index,
                   onDestinationSelected: (index) =>
                       _navigate(_View.values[index]),
@@ -228,15 +251,21 @@ class _WorkspaceState extends State<_Workspace> {
                       child: Text('Sort by artist'),
                     ),
                   ],
-                  child: const DecoratedBox(
+                  child: DecoratedBox(
                     decoration: BoxDecoration(
-                      color: panel,
+                      color: context.palette.surface,
                       borderRadius: BorderRadius.all(Radius.circular(11)),
-                      border: Border.fromBorderSide(BorderSide(color: line)),
+                      border: Border.fromBorderSide(
+                        BorderSide(color: context.palette.border),
+                      ),
                     ),
                     child: Padding(
                       padding: EdgeInsets.all(14),
-                      child: Icon(Icons.sort, size: 22, color: muted),
+                      child: Icon(
+                        Icons.sort,
+                        size: 22,
+                        color: context.palette.muted,
+                      ),
                     ),
                   ),
                 ),
@@ -275,11 +304,7 @@ class _WorkspaceState extends State<_Workspace> {
                       artist: song.artist,
                       musicalKey: song.keyLabel(_library.shiftFor(song.id)),
                       onOpen: () => _playSong(song),
-                      trailing: IconButton(
-                        tooltip: 'Add to setlist',
-                        icon: const Icon(Icons.playlist_add),
-                        onPressed: () => _addToSet(song),
-                      ),
+                      trailing: _librarySongActions(song),
                     );
                   },
                 ),
@@ -288,8 +313,48 @@ class _WorkspaceState extends State<_Workspace> {
     );
   }
 
+  Widget _librarySongActions(Song song) {
+    if (MediaQuery.sizeOf(context).width < 400) {
+      return PopupMenuButton<String>(
+        tooltip: 'Song options',
+        onSelected: (action) {
+          if (action == 'edit') {
+            _editSong(song);
+          } else {
+            _addToSet(song);
+          }
+        },
+        itemBuilder: (_) => [
+          const PopupMenuItem(value: 'add', child: Text('Add to setlist')),
+          PopupMenuItem(
+            value: 'edit',
+            enabled: !_library.busy,
+            child: const Text('Edit song'),
+          ),
+        ],
+      );
+    }
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IconButton(
+          tooltip: 'Edit song',
+          icon: const Icon(Icons.edit_outlined),
+          onPressed: _library.busy ? null : () => _editSong(song),
+        ),
+        IconButton(
+          tooltip: 'Add to setlist',
+          icon: const Icon(Icons.playlist_add),
+          onPressed: () => _addToSet(song),
+        ),
+      ],
+    );
+  }
+
   Widget _setsView(bool wide) {
     final padding = _padding(wide);
+    final setlists = _library.orderedSetlists;
+    final newestFirst = _library.newestSetlistsFirst;
     return CustomScrollView(
       key: const PageStorageKey('setlists'),
       slivers: [
@@ -299,12 +364,31 @@ class _WorkspaceState extends State<_Workspace> {
             child: _Hero(
               title: 'Setlists',
               description:
-                  '${_library.sets.length} saved ${_library.sets.length == 1 ? 'setlist' : 'setlists'}',
+                  '${setlists.length} saved ${setlists.length == 1 ? 'setlist' : 'setlists'}',
               icon: Icons.queue_music,
-              action: FilledButton.icon(
-                onPressed: _newSet,
-                icon: const Icon(Icons.add, size: 19),
-                label: const Text('New setlist'),
+              action: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilledButton.icon(
+                    onPressed: _newSet,
+                    icon: const Icon(Icons.add, size: 19),
+                    label: const Text('New setlist'),
+                  ),
+                  Tooltip(
+                    message: 'Reverse date order',
+                    child: OutlinedButton.icon(
+                      onPressed: _library.reverseSetlistOrder,
+                      icon: Icon(
+                        newestFirst ? Icons.arrow_downward : Icons.arrow_upward,
+                        size: 18,
+                      ),
+                      label: Text(
+                        newestFirst ? 'Newest first' : 'Oldest first',
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -316,7 +400,7 @@ class _WorkspaceState extends State<_Workspace> {
             padding.right,
             padding.bottom,
           ),
-          sliver: _library.sets.isEmpty
+          sliver: setlists.isEmpty
               ? const SliverToBoxAdapter(
                   child: _Empty(
                     icon: Icons.queue_music,
@@ -326,9 +410,9 @@ class _WorkspaceState extends State<_Workspace> {
                   ),
                 )
               : SliverList.builder(
-                  itemCount: _library.sets.length,
+                  itemCount: setlists.length,
                   itemBuilder: (context, index) {
-                    final set = _library.sets[index];
+                    final set = setlists[index];
                     return _SongTile(
                       key: ValueKey(set.id),
                       title: set.name,
@@ -347,114 +431,161 @@ class _WorkspaceState extends State<_Workspace> {
 
   Widget _setView(Setlist set, bool wide) {
     final padding = _padding(wide);
-    return ReorderableListView.builder(
-      key: ValueKey(set.id),
-      padding: padding,
-      buildDefaultDragHandles: false,
-      header: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _Hero(
-            title: set.name,
-            description:
-                '${set.entries.length} ${set.entries.length == 1 ? 'song' : 'songs'}',
-            icon: Icons.queue_music,
-            action: FilledButton.icon(
-              onPressed: set.entries.isEmpty ? null : () => _playSet(set, 0),
-              icon: const Icon(Icons.play_arrow_rounded, size: 22),
-              label: const Text('Play set'),
+    return AbsorbPointer(
+      absorbing: _library.busy,
+      child: ReorderableListView.builder(
+        key: ValueKey(set.id),
+        padding: padding,
+        buildDefaultDragHandles: false,
+        header: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _Hero(
+              title: set.name,
+              description:
+                  '${set.entries.length} ${set.entries.length == 1 ? 'song' : 'songs'}',
+              icon: Icons.queue_music,
+              action: FilledButton.icon(
+                onPressed: set.entries.isEmpty ? null : () => _playSet(set, 0),
+                icon: const Icon(Icons.play_arrow_rounded, size: 22),
+                label: const Text('Play set'),
+              ),
             ),
-          ),
-          const SizedBox(height: 15),
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  'Playing order',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.titleMedium
-                      ?.copyWith(fontWeight: FontWeight.w700),
+            const SizedBox(height: 15),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Playing order',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleMedium
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
                 ),
-              ),
-              OutlinedButton.icon(
-                onPressed: () => _pickSongs(set),
-                icon: const Icon(Icons.add, size: 18),
-                label: const Text('Add songs'),
-              ),
-              _setMenu(set),
-            ],
-          ),
-          const SizedBox(height: 9),
-          if (set.entries.isEmpty)
-            const _Empty(
-              icon: Icons.playlist_add,
-              title: 'This setlist is empty',
-              detail: 'Add songs from your library.',
+                OutlinedButton.icon(
+                  onPressed: () => _pickSongs(set),
+                  icon: const Icon(Icons.add, size: 18),
+                  label: const Text('Add songs'),
+                ),
+                _setMenu(set),
+              ],
             ),
-        ],
-      ),
-      itemCount: set.entries.length,
-      onReorderItem: (from, to) {
-        final entries = [...set.entries];
-        entries.insert(to, entries.removeAt(from));
-        _library.edit(set, entries);
-      },
-      itemBuilder: (context, index) {
-        final entry = set.entries[index];
-        final song = _library.resolve(entry);
-        return _SongTile(
-          key: ObjectKey(entry),
-          title: song?.title ?? entry.label,
-          artist: song == null
-              ? 'Song file unavailable'
-              : [
-                  if (song.artist.isNotEmpty) song.artist,
-                  if (entry.writtenKey case final key?) 'Setlist key $key',
-                ].join('  ·  '),
-          number: index + 1,
-          musicalKey: song?.keyLabel(entry.shift),
-          onOpen: () => _playSet(set, index),
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              PopupMenuButton<String>(
-                tooltip: 'Song options',
-                onSelected: (action) {
-                  if (action == 'remove') {
-                    _library.edit(set, [...set.entries]..removeAt(index));
-                  } else {
-                    _replaceSong(set, index);
-                  }
-                },
-                itemBuilder: (_) => [
-                  if (song == null)
+            const SizedBox(height: 9),
+            if (set.entries.isEmpty)
+              const _Empty(
+                icon: Icons.playlist_add,
+                title: 'This setlist is empty',
+                detail: 'Add songs from your library.',
+              ),
+          ],
+        ),
+        itemCount: set.entries.length,
+        onReorderItem: (from, to) => _moveSetSong(set, set.entries[from], to),
+        itemBuilder: (context, index) {
+          final entry = set.entries[index];
+          final song = _library.resolve(entry);
+          return _SongTile(
+            key: ObjectKey(entry),
+            title: song?.title ?? entry.label,
+            artist: song == null
+                ? 'Song file unavailable'
+                : [
+                    if (song.artist.isNotEmpty) song.artist,
+                    if (entry.writtenKey case final key?) 'Setlist key $key',
+                  ].join('  ·  '),
+            number: index + 1,
+            onNumberDoubleTap: () => _askPosition(set, entry),
+            musicalKey: song?.keyLabel(entry.shift),
+            onOpen: () => _playSet(set, index),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                PopupMenuButton<String>(
+                  tooltip: 'Song options',
+                  onSelected: (action) {
+                    if (action == 'move') {
+                      _askPosition(set, entry);
+                    } else if (action == 'remove') {
+                      _library.edit(set, [...set.entries]..removeAt(index));
+                    } else if (action == 'edit' && song != null) {
+                      _editSong(song);
+                    } else {
+                      _replaceSong(set, index);
+                    }
+                  },
+                  itemBuilder: (_) => [
+                    if (set.entries.length > 1)
+                      const PopupMenuItem(
+                        value: 'move',
+                        child: Text('Move to position…'),
+                      ),
+                    if (song != null)
+                      PopupMenuItem(
+                        value: 'edit',
+                        enabled: !_library.busy,
+                        child: const Text('Edit song'),
+                      ),
+                    if (song == null)
+                      const PopupMenuItem(
+                        value: 'replace',
+                        child: Text('Find song'),
+                      ),
                     const PopupMenuItem(
-                      value: 'replace',
-                      child: Text('Find song'),
+                      value: 'remove',
+                      child: Text('Remove from setlist'),
                     ),
-                  const PopupMenuItem(
-                    value: 'remove',
-                    child: Text('Remove from setlist'),
-                  ),
-                ],
-              ),
-              ReorderableDragStartListener(
-                index: index,
-                child: const Tooltip(
-                  message: 'Drag to reorder',
-                  child: SizedBox(
-                    width: 38,
-                    height: 48,
-                    child: Icon(Icons.drag_handle, color: muted, size: 20),
+                  ],
+                ),
+                ReorderableDragStartListener(
+                  index: index,
+                  child: Tooltip(
+                    message: 'Drag to reorder',
+                    child: SizedBox(
+                      width: 38,
+                      height: 48,
+                      child: Icon(
+                        Icons.drag_handle,
+                        color: context.palette.muted,
+                        size: 20,
+                      ),
+                    ),
                   ),
                 ),
-              ),
-            ],
-          ),
-        );
-      },
+              ],
+            ),
+          );
+        },
+      ),
     );
+  }
+
+  Future<void> _moveSetSong(Setlist set, SetSong entry, int index) async {
+    try {
+      await _library.moveSong(set, entry, index);
+    } catch (error) {
+      if (!mounted) return;
+      final message = error is LibraryException
+          ? error.message
+          : 'Could not save the playlist file.';
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+    }
+  }
+
+  Future<void> _askPosition(Setlist set, SetSong entry) async {
+    if (set.entries.length < 2) return;
+    final position = await showDialog<int>(
+      context: context,
+      builder: (_) => _SongPositionDialog(
+        position: set.entries.indexOf(entry) + 1,
+        count: set.entries.length,
+        title: _library.resolve(entry)?.title ?? entry.label,
+      ),
+    );
+    if (position != null && mounted) {
+      await _moveSetSong(set, entry, position - 1);
+    }
   }
 
   Widget _setMenu(Setlist set) => PopupMenuButton<_SetAction>(
@@ -511,19 +642,33 @@ class _WorkspaceState extends State<_Workspace> {
     if (name != null && mounted) _navigate(_View.sets, _library.create(name));
   }
 
-  Future<void> _pickSongs(Setlist set) async {
-    final songs = await showDialog<List<Song>>(
+  Future<List<Song>?> _chooseSongs({bool single = false}) {
+    if (context.compactScreen) {
+      return Navigator.push<List<Song>>(
+        context,
+        MaterialPageRoute(
+          fullscreenDialog: true,
+          builder: (_) => _SongPicker(
+            songs: _library.songs,
+            single: single,
+            fullscreen: true,
+          ),
+        ),
+      );
+    }
+    return showDialog<List<Song>>(
       context: context,
-      builder: (_) => _SongPicker(songs: _library.songs),
+      builder: (_) => _SongPicker(songs: _library.songs, single: single),
     );
+  }
+
+  Future<void> _pickSongs(Setlist set) async {
+    final songs = await _chooseSongs();
     if (songs != null && mounted) _library.addSongs(set, songs);
   }
 
   Future<void> _replaceSong(Setlist set, int index) async {
-    final result = await showDialog<List<Song>>(
-      context: context,
-      builder: (_) => _SongPicker(songs: _library.songs, single: true),
-    );
+    final result = await _chooseSongs(single: true);
     if (result == null || !mounted) return;
     final song = result.single;
     final entries = [...set.entries];
@@ -541,9 +686,11 @@ class _WorkspaceState extends State<_Workspace> {
             onPressed: () => Navigator.pop(context, true),
             child: const Text('+ New setlist'),
           ),
-          for (final set in _library.sets)
+          for (final set in _library.orderedSetlists)
             SimpleDialogOption(
-              onPressed: () => Navigator.pop(context, set),
+              onPressed: _library.busy
+                  ? null
+                  : () => Navigator.pop(context, set),
               child: Text(set.name),
             ),
         ],
@@ -570,14 +717,47 @@ class _WorkspaceState extends State<_Workspace> {
     );
   }
 
+  Future<Song?> _editSong(Song song) async {
+    final raw = _library.songText(song.id);
+    if (raw == null || _library.busy) return null;
+    final source = _library.source;
+    return Navigator.push<Song>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => SongEditor(
+          song: song,
+          source: raw,
+          destination: source.kind == 'local'
+              ? song.id
+              : '${song.filename} · Saved on this device',
+          downloaded: source.kind == 'cloud'
+              ? source.files[song.id]?.text
+              : null,
+          save: (updated) => _library.saveSong(
+            id: song.id,
+            sourceIdentity: source.identity,
+            expected: raw,
+            updated: updated,
+          ),
+        ),
+      ),
+    );
+  }
+
   void _playSong(Song song) => Navigator.push(
     context,
     MaterialPageRoute<void>(
       builder: (_) => Performance(
-        title: 'Song library',
-        items: [PerformanceItem(song, song.title, _library.shiftFor(song.id))],
+        items: [
+          PerformanceItem(
+            _library.byId[song.id] ?? song,
+            song.title,
+            _library.shiftFor(song.id),
+          ),
+        ],
         start: 0,
-        onTranspose: (_, shift) => _library.changeSongKey(song.id, shift),
+        onEdit: _editSong,
+        onSaveKey: _library.saveTransposedSong,
       ),
     ),
   );
@@ -586,7 +766,6 @@ class _WorkspaceState extends State<_Workspace> {
     context,
     MaterialPageRoute<void>(
       builder: (_) => Performance(
-        title: set.name,
         items: [
           for (final entry in set.entries)
             PerformanceItem(
@@ -597,11 +776,8 @@ class _WorkspaceState extends State<_Workspace> {
             ),
         ],
         start: start,
-        onTranspose: (index, shift) {
-          final entries = [...set.entries];
-          entries[index] = entries[index].transpose(shift);
-          _library.edit(set, entries);
-        },
+        onEdit: _editSong,
+        onSaveKey: _library.saveTransposedSong,
       ),
     ),
   );
@@ -637,7 +813,7 @@ class _WorkspaceState extends State<_Workspace> {
               _library.source.kind == 'demo'
                   ? 'Demo library'
                   : _library.source.path,
-              style: const TextStyle(color: muted),
+              style: TextStyle(color: context.palette.muted),
             ),
           ),
           if (_library.source.kind != 'demo')
@@ -718,6 +894,8 @@ class _TopBar extends StatelessWidget {
     required this.source,
     required this.busy,
     required this.onSource,
+    required this.appearance,
+    required this.onAppearance,
   });
 
   final bool wide;
@@ -726,13 +904,15 @@ class _TopBar extends StatelessWidget {
   final String source;
   final bool busy;
   final VoidCallback onSource;
+  final ThemeMode appearance;
+  final ValueChanged<ThemeMode> onAppearance;
 
   @override
   Widget build(BuildContext context) => Container(
     constraints: const BoxConstraints(minHeight: 65),
     padding: EdgeInsets.symmetric(horizontal: wide ? 26 : 15, vertical: 6),
-    decoration: const BoxDecoration(
-      border: Border(bottom: BorderSide(color: line)),
+    decoration: BoxDecoration(
+      border: Border(bottom: BorderSide(color: context.palette.border)),
     ),
     child: Row(
       children: [
@@ -780,6 +960,33 @@ class _TopBar extends StatelessWidget {
                   : Icons.cloud_outlined,
             ),
           ),
+        PopupMenuButton<ThemeMode>(
+          tooltip: 'Appearance',
+          enabled: !busy,
+          icon: Icon(switch (appearance) {
+            ThemeMode.light => Icons.light_mode_outlined,
+            ThemeMode.dark => Icons.dark_mode_outlined,
+            ThemeMode.system => Icons.brightness_auto_outlined,
+          }),
+          onSelected: onAppearance,
+          itemBuilder: (_) => [
+            CheckedPopupMenuItem(
+              value: ThemeMode.light,
+              checked: appearance == ThemeMode.light,
+              child: const Text('Light'),
+            ),
+            CheckedPopupMenuItem(
+              value: ThemeMode.dark,
+              checked: appearance == ThemeMode.dark,
+              child: const Text('Dark'),
+            ),
+            CheckedPopupMenuItem(
+              value: ThemeMode.system,
+              checked: appearance == ThemeMode.system,
+              child: const Text('System'),
+            ),
+          ],
+        ),
       ],
     ),
   );
@@ -794,10 +1001,14 @@ class _BrandMark extends StatelessWidget {
     width: size,
     height: size,
     decoration: BoxDecoration(
-      color: lime,
+      color: context.palette.accent,
       borderRadius: BorderRadius.circular(10),
     ),
-    child: Icon(Icons.graphic_eq_rounded, color: ink, size: size * .63),
+    child: Icon(
+      Icons.graphic_eq_rounded,
+      color: context.palette.onAccent,
+      size: size * .63,
+    ),
   );
 }
 
@@ -819,128 +1030,143 @@ class _Sidebar extends StatelessWidget {
   final VoidCallback onCreate;
 
   @override
-  Widget build(BuildContext context) => Container(
-    width: 238,
-    padding: const EdgeInsets.fromLTRB(14, 17, 14, 12),
-    decoration: const BoxDecoration(
-      color: panel,
-      border: Border(right: BorderSide(color: line)),
-    ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const Padding(
-          padding: EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-          child: Row(
-            children: [
-              _BrandMark(),
-              SizedBox(width: 10),
-              Flexible(
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    'chordprosetlists',
-                    style: TextStyle(
-                      fontSize: 21,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -.55,
+  Widget build(BuildContext context) {
+    final setlists = library.orderedSetlists;
+    return Container(
+      width: 238,
+      padding: const EdgeInsets.fromLTRB(14, 17, 14, 12),
+      decoration: BoxDecoration(
+        color: context.palette.surface,
+        border: Border(right: BorderSide(color: context.palette.border)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            child: Row(
+              children: [
+                _BrandMark(),
+                SizedBox(width: 10),
+                Flexible(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      'chordprosetlists',
+                      style: TextStyle(
+                        fontSize: 21,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -.55,
+                      ),
                     ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
-        const SizedBox(height: 29),
-        _nav(
-          Icons.library_music_outlined,
-          'Song library',
-          view == _View.songs,
-          () => navigate(_View.songs),
-        ),
-        const SizedBox(height: 5),
-        _nav(
-          Icons.queue_music,
-          'Setlists',
-          view == _View.sets && selected == null,
-          () => navigate(_View.sets),
-        ),
-        const SizedBox(height: 22),
-        const Divider(height: 1),
-        Padding(
-          padding: const EdgeInsets.only(left: 12, top: 8),
-          child: Row(
-            children: [
-              const Expanded(
-                child: Text(
-                  'Saved setlists',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: muted,
-                    fontWeight: FontWeight.w700,
+          const SizedBox(height: 29),
+          _nav(
+            context,
+            Icons.library_music_outlined,
+            'Song library',
+            view == _View.songs,
+            () => navigate(_View.songs),
+          ),
+          const SizedBox(height: 5),
+          _nav(
+            context,
+            Icons.queue_music,
+            'Setlists',
+            view == _View.sets && selected == null,
+            () => navigate(_View.sets),
+          ),
+          const SizedBox(height: 22),
+          const Divider(height: 1),
+          Padding(
+            padding: const EdgeInsets.only(left: 12, top: 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Saved setlists',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: context.palette.muted,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
-              ),
-              IconButton(
-                tooltip: 'New setlist',
-                onPressed: onCreate,
-                icon: const Icon(Icons.add, size: 18),
-              ),
-            ],
+                IconButton(
+                  tooltip: 'New setlist',
+                  onPressed: onCreate,
+                  icon: const Icon(Icons.add, size: 18),
+                ),
+              ],
+            ),
           ),
-        ),
-        Expanded(
-          child: ListView.builder(
-            itemCount: library.sets.length,
-            itemBuilder: (context, index) {
-              final set = library.sets[index];
-              return _nav(
-                Icons.notes_rounded,
-                set.name,
-                selected == set,
-                () => navigate(_View.sets, set),
-              );
-            },
+          Expanded(
+            child: ListView.builder(
+              itemCount: setlists.length,
+              itemBuilder: (context, index) {
+                final set = setlists[index];
+                return _nav(
+                  context,
+                  Icons.notes_rounded,
+                  set.name,
+                  selected == set,
+                  () => navigate(_View.sets, set),
+                );
+              },
+            ),
           ),
-        ),
-        const Divider(height: 12),
-        _nav(
-          Icons.settings_outlined,
-          'Library sources',
-          false,
-          library.busy ? null : onSource,
-        ),
-      ],
-    ),
-  );
+          const Divider(height: 12),
+          _nav(
+            context,
+            Icons.settings_outlined,
+            'Library sources',
+            false,
+            library.busy ? null : onSource,
+          ),
+        ],
+      ),
+    );
+  }
 
   Widget _nav(
+    BuildContext context,
     IconData icon,
     String label,
     bool active,
     VoidCallback? pressed,
-  ) => ListTile(
-    dense: true,
-    minTileHeight: 44,
-    minLeadingWidth: 20,
-    contentPadding: const EdgeInsets.symmetric(horizontal: 11),
-    visualDensity: VisualDensity.compact,
-    selected: active,
-    selectedColor: lime,
-    selectedTileColor: const Color(0xFF2C3B32),
-    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
-    leading: Icon(icon, size: 19, color: active ? lime : muted),
-    title: Text(
-      label,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: TextStyle(
-        fontSize: 13,
-        fontWeight: active ? FontWeight.w800 : FontWeight.w600,
+  ) => Material(
+    type: MaterialType.transparency,
+    child: ListTile(
+      dense: true,
+      minTileHeight: 44,
+      minLeadingWidth: 20,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 11),
+      visualDensity: VisualDensity.compact,
+      selected: active,
+      selectedColor: context.palette.accent,
+      selectedTileColor: context.palette.selection,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+      leading: Icon(
+        icon,
+        size: 19,
+        color: active ? context.palette.accent : context.palette.muted,
       ),
+      title: Text(
+        label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: 13,
+          fontWeight: active ? FontWeight.w800 : FontWeight.w600,
+        ),
+      ),
+      onTap: pressed,
     ),
-    onTap: pressed,
   );
 }
 
@@ -960,52 +1186,80 @@ class _Hero extends StatelessWidget {
   Widget build(BuildContext context) => Container(
     clipBehavior: Clip.antiAlias,
     decoration: BoxDecoration(
-      gradient: const LinearGradient(
-        colors: [Color(0xFF273A38), Color(0xFF202B38), Color(0xFF1E2431)],
+      gradient: LinearGradient(
+        colors: Theme.of(context).brightness == Brightness.dark
+            ? const [Color(0xFF273A38), Color(0xFF202B38), Color(0xFF1E2431)]
+            : const [Color(0xFFDDEDD7), Color(0xFFE7F0F6), Color(0xFFF3F6FB)],
       ),
       borderRadius: BorderRadius.circular(19),
-      border: Border.all(color: const Color(0xFF394852)),
+      border: Border.all(color: context.palette.border),
     ),
     child: Stack(
       children: [
-        const Positioned.fill(child: CustomPaint(painter: _StaffLines())),
+        Positioned.fill(
+          child: CustomPaint(painter: _StaffLines(context.palette.info)),
+        ),
         Padding(
-          padding: const EdgeInsets.all(21),
+          padding: EdgeInsets.all(context.compactScreen ? 14 : 21),
           child: LayoutBuilder(
             builder: (context, bounds) {
               final wide = bounds.maxWidth >= 530;
-              final heading = Column(
+              final compact = context.compactScreen;
+              final badge = Container(
+                width: 35,
+                height: 35,
+                decoration: BoxDecoration(
+                  color: context.palette.selection,
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: Icon(icon, color: context.palette.accent, size: 21),
+              );
+              final headingText = Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Container(
-                    width: 35,
-                    height: 35,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF394E41),
-                      borderRadius: BorderRadius.circular(9),
-                    ),
-                    child: Icon(icon, color: lime, size: 21),
-                  ),
-                  const SizedBox(height: 11),
                   Text(
                     title,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: wide ? 41 : 31,
+                      fontSize: compact
+                          ? 25
+                          : wide
+                          ? 41
+                          : 31,
                       height: 1.06,
                       fontWeight: FontWeight.w800,
                       letterSpacing: -1.15,
                     ),
                   ),
-                  const SizedBox(height: 8),
+                  SizedBox(height: compact ? 4 : 8),
                   Text(
                     description,
-                    style: const TextStyle(color: muted, fontSize: 14),
+                    style: TextStyle(
+                      color: context.palette.muted,
+                      fontSize: 14,
+                    ),
                   ),
                 ],
               );
+              final heading = compact
+                  ? Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        badge,
+                        const SizedBox(width: 10),
+                        Expanded(child: headingText),
+                      ],
+                    )
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        badge,
+                        const SizedBox(height: 11),
+                        headingText,
+                      ],
+                    );
               if (wide) {
                 return Row(
                   crossAxisAlignment: CrossAxisAlignment.end,
@@ -1018,7 +1272,11 @@ class _Hero extends StatelessWidget {
               }
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                children: [heading, const SizedBox(height: 15), action],
+                children: [
+                  heading,
+                  SizedBox(height: compact ? 10 : 15),
+                  action,
+                ],
               );
             },
           ),
@@ -1029,12 +1287,13 @@ class _Hero extends StatelessWidget {
 }
 
 class _StaffLines extends CustomPainter {
-  const _StaffLines();
+  const _StaffLines(this.color);
+  final Color color;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final color = Paint()
-      ..color = const Color(0x285A9F93)
+    final stroke = Paint()
+      ..color = color.withValues(alpha: .18)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.35;
     for (var index = 0; index < 5; index++) {
@@ -1049,15 +1308,15 @@ class _StaffLines extends CustomPainter {
           size.width + 12,
           -38 + offset,
         );
-      canvas.drawPath(path, color);
+      canvas.drawPath(path, stroke);
     }
-    final note = Paint()..color = const Color(0x3373BF9F);
+    final note = Paint()..color = color.withValues(alpha: .22);
     canvas.drawCircle(Offset(size.width * .80, size.height * .43), 5, note);
     canvas.drawCircle(Offset(size.width * .88, size.height * .29), 3.5, note);
   }
 
   @override
-  bool shouldRepaint(_StaffLines oldDelegate) => false;
+  bool shouldRepaint(_StaffLines oldDelegate) => oldDelegate.color != color;
 }
 
 class _Search extends StatelessWidget {
@@ -1072,7 +1331,7 @@ class _Search extends StatelessWidget {
     textInputAction: TextInputAction.search,
     decoration: InputDecoration(
       hintText: 'Search songs, artists, or tags',
-      prefixIcon: const Icon(Icons.search, color: muted, size: 21),
+      prefixIcon: Icon(Icons.search, color: context.palette.muted, size: 21),
       suffixIcon: controller.text.isEmpty
           ? null
           : IconButton(
@@ -1098,6 +1357,7 @@ class _SongTile extends StatelessWidget {
     required this.trailing,
     this.musicalKey,
     this.number,
+    this.onNumberDoubleTap,
     this.icon = Icons.music_note_rounded,
   });
 
@@ -1105,6 +1365,7 @@ class _SongTile extends StatelessWidget {
   final String artist;
   final String? musicalKey;
   final int? number;
+  final VoidCallback? onNumberDoubleTap;
   final IconData icon;
   final VoidCallback onOpen;
   final Widget trailing;
@@ -1113,38 +1374,20 @@ class _SongTile extends StatelessWidget {
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.only(bottom: 6),
     child: Material(
-      color: panel,
+      color: context.palette.surface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(11),
-        side: const BorderSide(color: line),
+        side: BorderSide(color: context.palette.border),
       ),
       clipBehavior: Clip.antiAlias,
       child: ListTile(
         minTileHeight: 62,
         minLeadingWidth: 35,
         contentPadding: const EdgeInsets.only(left: 12, right: 3),
-        leading: Container(
-          width: 35,
-          height: 35,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: raised,
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: number == null
-              ? Icon(icon, color: sky, size: 19)
-              : Text(
-                  '$number',
-                  style: const TextStyle(
-                    color: sky,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-        ),
+        leading: _leading(context),
         title: Text(
           title,
-          maxLines: 1,
+          maxLines: MediaQuery.sizeOf(context).width < 500 ? 2 : 1,
           overflow: TextOverflow.ellipsis,
           style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
         ),
@@ -1154,7 +1397,7 @@ class _SongTile extends StatelessWidget {
                 artist,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: muted, fontSize: 13),
+                style: TextStyle(color: context.palette.muted, fontSize: 13),
               ),
         onTap: onOpen,
         trailing: Row(
@@ -1168,8 +1411,8 @@ class _SongTile extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    color: lime,
+                  style: TextStyle(
+                    color: context.palette.accent,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
@@ -1180,6 +1423,37 @@ class _SongTile extends StatelessWidget {
       ),
     ),
   );
+
+  Widget _leading(BuildContext context) {
+    final badge = Container(
+      width: 35,
+      height: 35,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: context.palette.raised,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: number == null
+          ? Icon(icon, color: context.palette.info, size: 19)
+          : Text(
+              '$number',
+              style: TextStyle(
+                color: context.palette.info,
+                fontSize: 13,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+    );
+    if (onNumberDoubleTap == null) return badge;
+    return Tooltip(
+      message: 'Double-tap to move song',
+      child: InkWell(
+        onDoubleTap: onNumberDoubleTap,
+        borderRadius: BorderRadius.circular(8),
+        child: SizedBox(width: 44, height: 48, child: Center(child: badge)),
+      ),
+    );
+  }
 }
 
 class _Empty extends StatelessWidget {
@@ -1193,7 +1467,7 @@ class _Empty extends StatelessWidget {
     padding: const EdgeInsets.symmetric(vertical: 42, horizontal: 17),
     child: Column(
       children: [
-        Icon(icon, size: 31, color: muted),
+        Icon(icon, size: 31, color: context.palette.muted),
         const SizedBox(height: 11),
         Text(
           title,
@@ -1206,7 +1480,7 @@ class _Empty extends StatelessWidget {
             child: Text(
               body,
               textAlign: TextAlign.center,
-              style: const TextStyle(color: muted),
+              style: TextStyle(color: context.palette.muted),
             ),
           ),
       ],
@@ -1222,9 +1496,9 @@ class _Notice extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ListTile(
     dense: true,
-    leading: Icon(icon, color: sky),
+    leading: Icon(icon, color: context.palette.info),
     title: Text(message),
-    tileColor: panel,
+    tileColor: context.palette.surface,
     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
   );
 }
@@ -1275,10 +1549,95 @@ class _NameDialogState extends State<_NameDialog> {
   );
 }
 
+class _SongPositionDialog extends StatefulWidget {
+  const _SongPositionDialog({
+    required this.position,
+    required this.count,
+    required this.title,
+  });
+
+  final int position;
+  final int count;
+  final String title;
+
+  @override
+  State<_SongPositionDialog> createState() => _SongPositionDialogState();
+}
+
+class _SongPositionDialogState extends State<_SongPositionDialog> {
+  late final _initial = widget.position.toString();
+  late final _number = TextEditingController.fromValue(
+    TextEditingValue(
+      text: _initial,
+      selection: TextSelection(baseOffset: 0, extentOffset: _initial.length),
+    ),
+  );
+  bool _invalid = false;
+
+  @override
+  void dispose() {
+    _number.dispose();
+    super.dispose();
+  }
+
+  void _move() {
+    final position = int.tryParse(_number.text);
+    if (position == null || position < 1 || position > widget.count) {
+      setState(() => _invalid = true);
+      return;
+    }
+    Navigator.pop(context, position);
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Move song'),
+    scrollable: true,
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(widget.title),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _number,
+          autofocus: true,
+          textInputAction: TextInputAction.done,
+          keyboardType: TextInputType.number,
+          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          decoration: InputDecoration(
+            labelText: 'New position',
+            helperText: '1–${widget.count}',
+            errorText: _invalid
+                ? 'Enter a number from 1 to ${widget.count}.'
+                : null,
+          ),
+          onChanged: (_) {
+            if (_invalid) setState(() => _invalid = false);
+          },
+          onSubmitted: (_) => _move(),
+        ),
+      ],
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(onPressed: _move, child: const Text('Move')),
+    ],
+  );
+}
+
 class _SongPicker extends StatefulWidget {
-  const _SongPicker({required this.songs, this.single = false});
+  const _SongPicker({
+    required this.songs,
+    this.single = false,
+    this.fullscreen = false,
+  });
   final List<Song> songs;
   final bool single;
+  final bool fullscreen;
 
   @override
   State<_SongPicker> createState() => _SongPickerState();
@@ -1300,85 +1659,103 @@ class _SongPickerState extends State<_SongPicker> {
     final visible = widget.songs
         .where((song) => song.searchText.contains(_query.toLowerCase().trim()))
         .toList();
-    return AlertDialog(
-      title: Text(widget.single ? 'Find a song' : 'Add songs'),
-      content: SizedBox(
-        width: 440,
-        height: 390,
-        child: Column(
-          children: [
-            _Search(
-              controller: _search,
-              onChanged: (value) => setState(() => _query = value),
-            ),
-            const SizedBox(height: 10),
-            Expanded(
-              child: visible.isEmpty
-                  ? const Center(
-                      child: Text(
-                        'No matching songs',
-                        style: TextStyle(color: muted),
-                      ),
-                    )
-                  : ListView.builder(
-                      itemCount: visible.length,
-                      itemBuilder: (context, index) {
-                        final song = visible[index];
-                        final title = Text(
-                          song.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        );
-                        final subtitle = song.artist.isEmpty
-                            ? null
-                            : Text(
-                                song.artist,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              );
-                        if (widget.single) {
-                          return ListTile(
-                            title: title,
-                            subtitle: subtitle,
-                            onTap: () => Navigator.pop(context, [song]),
+    final title = Text(widget.single ? 'Find a song' : 'Add songs');
+    final content = Column(
+      children: [
+        _Search(
+          controller: _search,
+          onChanged: (value) => setState(() => _query = value),
+        ),
+        const SizedBox(height: 10),
+        Expanded(
+          child: visible.isEmpty
+              ? Center(
+                  child: Text(
+                    'No matching songs',
+                    style: TextStyle(color: context.palette.muted),
+                  ),
+                )
+              : ListView.builder(
+                  itemCount: visible.length,
+                  itemBuilder: (context, index) {
+                    final song = visible[index];
+                    final title = Text(
+                      song.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    );
+                    final subtitle = song.artist.isEmpty
+                        ? null
+                        : Text(
+                            song.artist,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           );
+                    if (widget.single) {
+                      return ListTile(
+                        title: title,
+                        subtitle: subtitle,
+                        onTap: () => Navigator.pop(context, [song]),
+                      );
+                    }
+                    return CheckboxListTile(
+                      dense: true,
+                      value: _picked.contains(song),
+                      title: title,
+                      subtitle: subtitle,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 5),
+                      onChanged: (checked) => setState(() {
+                        if (checked == true) {
+                          _picked.add(song);
+                        } else {
+                          _picked.remove(song);
                         }
-                        return CheckboxListTile(
-                          dense: true,
-                          value: _picked.contains(song),
-                          title: title,
-                          subtitle: subtitle,
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 5,
-                          ),
-                          onChanged: (checked) => setState(() {
-                            if (checked == true) {
-                              _picked.add(song);
-                            } else {
-                              _picked.remove(song);
-                            }
-                          }),
-                        );
-                      },
-                    ),
-            ),
+                      }),
+                    );
+                  },
+                ),
+        ),
+      ],
+    );
+    final addButton = FilledButton(
+      onPressed: _picked.isEmpty
+          ? null
+          : () => Navigator.pop(context, _picked.toList()),
+      child: Text(
+        _picked.isEmpty
+            ? (widget.fullscreen ? 'Add' : 'Add songs')
+            : 'Add ${_picked.length}',
+      ),
+    );
+    if (widget.fullscreen) {
+      return Scaffold(
+        appBar: AppBar(
+          title: title,
+          actions: [
+            if (!widget.single)
+              Padding(
+                padding: const EdgeInsets.only(right: 12),
+                child: addButton,
+              ),
           ],
         ),
-      ),
+        body: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            child: content,
+          ),
+        ),
+      );
+    }
+    return AlertDialog(
+      title: title,
+      content: SizedBox(width: 440, height: 390, child: content),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context),
           child: const Text('Cancel'),
         ),
-        if (!widget.single)
-          FilledButton(
-            onPressed: _picked.isEmpty
-                ? null
-                : () => Navigator.pop(context, _picked.toList()),
-            child: Text(
-              _picked.isEmpty ? 'Add songs' : 'Add ${_picked.length}',
-            ),
-          ),
+        if (!widget.single) addButton,
       ],
     );
   }
@@ -1441,11 +1818,14 @@ class _CloudDialogState extends State<_CloudDialog> {
             ),
           ),
           const SizedBox(height: 12),
-          const Text(
+          Text(
             'Add the redirect URI in pCloud My Apps.',
-            style: TextStyle(color: muted),
+            style: TextStyle(color: context.palette.muted),
           ),
-          const SelectableText(PCloud.callback, style: TextStyle(color: sky)),
+          SelectableText(
+            PCloud.callback,
+            style: TextStyle(color: context.palette.info),
+          ),
         ],
       ),
     ),

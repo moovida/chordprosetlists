@@ -38,11 +38,8 @@ class Song {
   late final String? firstChord = lines
       .where((line) => line.kind != LineKind.fixed)
       .expand((line) => chordMarker.allMatches(line.text))
-      .map((match) => match[1]!)
-      .where((name) {
-        final chord = _chord.firstMatch(name);
-        return chord != null && _suffix.hasMatch(chord[2]!);
-      })
+      .map((match) => match[1]!.trim())
+      .where((name) => _parseChord(name) != null)
       .firstOrNull;
 
   String formatChord(String chord, int shift) => transposeChord(
@@ -51,6 +48,90 @@ class Song {
     flats: key == null ? null : prefersFlats(key, shift, german: germanNotes),
     german: germanNotes,
   );
+
+  String? transposedKey(int shift) {
+    final reference = (key ?? firstChord)?.trim();
+    final match = reference == null ? null : _note.firstMatch(reference);
+    if (match == null || reference == null) return null;
+    final minor = _minorMode.hasMatch(
+      reference.substring(match.end).trimLeft(),
+    );
+    return formatChord('${match[0]}${minor ? 'm' : ''}', shift);
+  }
+
+  String transposeSource(String source, int shift) {
+    final targetKey = transposedKey(shift);
+    if (targetKey == null || shift % 12 == 0) return source;
+    final bom = source.startsWith('\uFEFF') ? '\uFEFF' : '';
+    final body = bom.isEmpty ? source : source.substring(1);
+    var hasKey = false;
+    var inGrid = false;
+    var inTab = false;
+
+    String transposeMarkers(String value) =>
+        value.replaceAllMapped(chordMarker, (match) {
+          final chord = match[1]!;
+          final name = chord.trim();
+          final transposed = formatChord(name, shift);
+          return '[${chord.replaceFirst(name, transposed)}]';
+        });
+
+    final updated = body.replaceAllMapped(_sourceLine, (lineMatch) {
+      final line = lineMatch[0]!;
+      if (line.trimLeft().startsWith('#')) return line;
+      final keyMatch = _keyDirective.firstMatch(line);
+      if (keyMatch != null) {
+        hasKey = true;
+        final name = keyMatch[2]!;
+        final updatedKey = _parseChord(name) == null
+            ? targetKey
+            : formatChord(name, shift);
+        return '${keyMatch[1]}$updatedKey${keyMatch[3]}';
+      }
+      final directive = _sourceDirective.firstMatch(line)?[1]?.toLowerCase();
+      switch (directive) {
+        case 'start_of_grid':
+        case 'sog':
+          inGrid = true;
+        case 'end_of_grid':
+        case 'eog':
+          inGrid = false;
+        case 'start_of_tab':
+        case 'sot':
+          inTab = true;
+        case 'end_of_tab':
+        case 'eot':
+          inTab = false;
+        case 'inline':
+        case 'c':
+        case 'ci':
+        case 'cb':
+        case 'comment':
+        case 'comment_italic':
+        case 'comment_box':
+          return transposeMarkers(line);
+        case null:
+          if (inTab) return line;
+          if (inGrid) {
+            final firstBar = line.indexOf('|');
+            final lastBar = line.lastIndexOf('|');
+            if (firstBar >= 0 && lastBar > firstBar) {
+              final measures = line.substring(firstBar, lastBar);
+              final transposed = measures.replaceAllMapped(_gridToken, (token) {
+                if (token[1] == null) return token[0]!;
+                return '${token[1]}${formatChord(token[2]!, shift)}';
+              });
+              return '${line.substring(0, firstBar)}${transposeMarkers(transposed)}${line.substring(lastBar)}';
+            }
+          }
+          return transposeMarkers(line);
+      }
+      return line;
+    });
+    if (hasKey) return '$bom$updated';
+    final newline = _sourceNewline.firstMatch(body)?.group(0) ?? '\n';
+    return '$bom{key: $targetKey}$newline$updated';
+  }
 
   String? keyLabel(int shift) {
     final original = key;
@@ -74,6 +155,23 @@ class Song {
     var fixed = false;
     final directive = RegExp(r'^\{\s*([^:}\s]+)\s*(?::\s*(.*?))?\s*\}$');
     final lastChorus = <SheetLine>[];
+    void addLine(SheetLine line) {
+      lines.add(line);
+      if (chorus && line.chorus) lastChorus.add(line);
+    }
+
+    void separateChoruses() {
+      if (lines.lastOrNull?.chorus == true) {
+        lines.add(const SheetLine('', LineKind.space));
+      }
+    }
+
+    void addChorusLabel(String value) {
+      if (value.isNotEmpty && value.trim().toLowerCase() != 'chorus') {
+        lines.add(SheetLine(value, LineKind.section, chorus: true));
+      }
+    }
+
     for (final raw in const LineSplitter().convert(
       source.replaceFirst('\uFEFF', ''),
     )) {
@@ -105,42 +203,41 @@ class Song {
           case 'comment_italic':
           case 'comment_box':
             if (value.isNotEmpty) {
-              lines.add(SheetLine(value, LineKind.comment, chorus: chorus));
+              addLine(SheetLine(value, LineKind.comment, chorus: chorus));
             }
           case 'inline':
-            lines.add(SheetLine(value, LineKind.inline, chorus: chorus));
+            addLine(SheetLine(value, LineKind.inline, chorus: chorus));
           case 'soc':
           case 'start_of_chorus':
+            separateChoruses();
             chorus = true;
             lastChorus.clear();
-            lines.add(
-              SheetLine(
-                value.isEmpty ? 'Chorus' : value,
-                LineKind.section,
-                chorus: true,
-              ),
-            );
+            addChorusLabel(value);
           case 'eoc':
           case 'end_of_chorus':
             chorus = false;
+            if (lines.lastOrNull?.kind == LineKind.space && lines.last.chorus) {
+              lines.removeLast();
+              lines.add(const SheetLine('', LineKind.space));
+            }
+            while (lastChorus.lastOrNull?.kind == LineKind.space) {
+              lastChorus.removeLast();
+            }
           case 'chorus':
+            separateChoruses();
             if (lastChorus.isEmpty) {
               lines.add(
                 const SheetLine(
-                  'Repeat chorus',
+                  'Repeat refrain',
                   LineKind.section,
                   chorus: true,
                 ),
               );
             } else {
-              lines.add(
-                SheetLine(
-                  value.isEmpty ? 'Chorus' : value,
-                  LineKind.section,
-                  chorus: true,
-                ),
+              addChorusLabel(value);
+              lines.addAll(
+                lastChorus.skipWhile((line) => line.kind == LineKind.space),
               );
-              lines.addAll(lastChorus);
             }
           case 'sot':
           case 'start_of_tab':
@@ -155,8 +252,12 @@ class Song {
           case 'start_of_bridge':
           case 'start_of_part':
             if (value.isNotEmpty || match[1] == 'start_of_bridge') {
-              lines.add(
-                SheetLine(value.isEmpty ? 'Bridge' : value, LineKind.section),
+              addLine(
+                SheetLine(
+                  value.isEmpty ? 'Bridge' : value,
+                  LineKind.section,
+                  chorus: chorus,
+                ),
               );
             }
           case 'new_page':
@@ -178,8 +279,7 @@ class Song {
       );
       if (line.kind != LineKind.space ||
           lines.isNotEmpty && lines.last.kind != LineKind.space) {
-        lines.add(line);
-        if (chorus) lastChorus.add(line);
+        addLine(line);
       }
     }
     while (lines.isNotEmpty && lines.last.kind == LineKind.space) {
@@ -256,12 +356,35 @@ const _roots = {
   'B': 11,
   'H': 11,
 };
-final _note = RegExp(r'^([A-H])([#b♯♭]?)');
-final _chord = RegExp(r'^([A-H][#b♯♭]?)([^/]*)(.*)$');
+const _solfege = {
+  'A': 'LA',
+  'B': 'SI',
+  'C': 'DO',
+  'D': 'RE',
+  'E': 'MI',
+  'F': 'FA',
+  'G': 'SOL',
+};
+const _rootPattern = r'(?:SOL|DO|RE|MI|FA|LA|SI|Sol|Do|Re|Mi|Fa|La|Si|[A-H])';
+const _accidental = r'[#b♯♭]?';
+final _note = RegExp('^($_rootPattern)($_accidental)');
+final _chord = RegExp('^($_rootPattern$_accidental)([^/]*)(.*)\$');
 final _suffix = RegExp(
   r'^(?:(?:minor|major|maj|min|dim|aug|sus|omit|add|alt|no|m|M|o)|[0-9 #b♯♭+°øΔ(),−-])*$',
 );
-final _bass = RegExp(r'/([A-H][#b♯♭]?)(?=$|/)');
+final _slashParts = RegExp(
+  '^(?:/(?:$_rootPattern$_accidental|[0-9]+[+#b−-]?))+\$',
+);
+final _bass = RegExp('/($_rootPattern$_accidental)(?=\$|/)');
+final _minorMode = RegExp(r'^m(?!aj)');
+final _sourceLine = RegExp(r'[^\r\n]+');
+final _sourceNewline = RegExp(r'\r\n|\n|\r');
+final _sourceDirective = RegExp(r'^\s*\{\s*([^:}\s]+)');
+final _keyDirective = RegExp(
+  r'^(\s*\{\s*key\s*:\s*)([^}]*?)(\s*\}\s*)$',
+  caseSensitive: false,
+);
+final _gridToken = RegExp(r'\[[^\[\]]+\]|([\s|])([^|\s\[\]]+)(?=[\s|]|$)');
 final _germanH = RegExp(r'\[H(?:[m#b♯♭0-9+°øΔ/]|\])|/H(?:[b#♯♭/]|\])');
 final chordMarker = RegExp(r'\[([^\[\]]+)\]');
 
@@ -269,7 +392,13 @@ int? pitchOf(String? value, {bool german = false}) {
   final match = value == null ? null : _note.firstMatch(value);
   if (match == null) return null;
   final accidental = match[2];
-  final root = german && match[1] == 'B' ? 10 : _roots[match[1]]!;
+  final name = match[1]!;
+  final letter = name.length == 1
+      ? name
+      : _solfege.entries
+            .firstWhere((entry) => entry.value == name.toUpperCase())
+            .key;
+  final root = german && name == 'B' ? 10 : _roots[letter]!;
   return (root +
           switch (accidental) {
             '#' || '♯' => 1,
@@ -282,10 +411,8 @@ int? pitchOf(String? value, {bool german = false}) {
 bool prefersFlats(String? key, int shift, {bool german = false}) {
   final pitch = pitchOf(key, german: german);
   if (pitch == null) return false;
-  final minor = RegExp(
-    r'^[A-H][#b♯♭]?m(?!aj)',
-    caseSensitive: true,
-  ).hasMatch(key!);
+  final root = _note.firstMatch(key!)!;
+  final minor = _minorMode.hasMatch(key.substring(root.end).trimLeft());
   final majorPitch = (pitch + shift + (minor ? 3 : 0)) % 12;
   return {1, 3, 5, 8, 10}.contains(majorPitch) ||
       majorPitch == 6 && (key.contains('b') || key.contains('♭'));
@@ -297,6 +424,13 @@ String noteName(int pitch, {required bool flats, bool german = false}) {
   return (flats ? flatNotes : sharpNotes)[pitch];
 }
 
+RegExpMatch? _parseChord(String chord) {
+  final match = _chord.firstMatch(chord);
+  if (match == null || !_suffix.hasMatch(match[2]!)) return null;
+  final slash = match[3]!;
+  return slash.isEmpty || _slashParts.hasMatch(slash) ? match : null;
+}
+
 String transposeChord(
   String chord,
   int shift, {
@@ -304,21 +438,24 @@ String transposeChord(
   bool german = false,
 }) {
   if (shift % 12 == 0) return chord;
-  final matched = _chord.firstMatch(chord);
+  final matched = _parseChord(chord);
   if (matched == null) return chord;
   final suffix = matched[2]!;
   final slash = matched[3]!;
-  if (!_suffix.hasMatch(suffix) ||
-      slash.isNotEmpty &&
-          !RegExp(r'^(?:/(?:[A-H][#b♯♭]?|\d+))+$').hasMatch(slash)) {
-    return chord;
-  }
   final root = matched[1]!;
   final useFlats = flats ?? (root.endsWith('b') || root.endsWith('♭'));
-  String transpose(String note) => noteName(
-    (pitchOf(note, german: german)! + shift) % 12,
-    flats: useFlats,
-    german: german,
-  );
+  String transpose(String note) {
+    final name = _note.firstMatch(note)![1]!;
+    final solfege = name.length > 1;
+    final rotated = noteName(
+      (pitchOf(note, german: german)! + shift) % 12,
+      flats: useFlats,
+      german: german && !solfege,
+    );
+    if (!solfege) return rotated;
+    final spelling = _solfege[rotated[0]]!;
+    return '${name == name.toUpperCase() ? spelling : spelling[0] + spelling.substring(1).toLowerCase()}${rotated.substring(1)}';
+  }
+
   return '${transpose(root)}$suffix${slash.replaceAllMapped(_bass, (bass) => '/${transpose(bass[1]!)}')}';
 }

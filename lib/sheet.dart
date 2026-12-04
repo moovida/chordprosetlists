@@ -6,6 +6,8 @@ import 'package:flutter/semantics.dart';
 import 'chordpro.dart';
 import 'theme.dart';
 
+const _chorusPadding = EdgeInsets.symmetric(horizontal: 10, vertical: 6);
+
 class ChordSheet extends StatelessWidget {
   const ChordSheet({
     super.key,
@@ -26,16 +28,26 @@ class ChordSheet extends StatelessWidget {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final direction = Directionality.of(context);
-      final geometry = _Geometry(song, shift, showChords, direction);
+      final palette = context.palette;
       final width = constraints.maxWidth;
       final height = constraints.maxHeight;
       if (width <= 0 || height <= 0) return const SizedBox.shrink();
+      final preferred = MediaQuery.textScalerOf(context).scale(23) / 23;
+      final geometry = _Geometry(
+        song,
+        shift,
+        showChords,
+        direction,
+        palette,
+        wrapWidth: !fit && (context.compactScreen || width < 560)
+            ? width / (zoom * preferred)
+            : null,
+      );
       if (geometry.rows.isEmpty) {
         return const Center(child: Text('This song has no sheet content.'));
       }
       final size = Size(width, height);
       final arrangement = fit ? geometry.bestFit(size) : geometry.single;
-      final preferred = MediaQuery.textScalerOf(context).scale(23) / 23;
       final scale = fit
           ? math.min(2.5 * preferred, arrangement.scaleFor(size))
           : math.min(zoom * preferred, width / math.max(1, arrangement.width));
@@ -45,7 +57,12 @@ class ChordSheet extends StatelessWidget {
         width: contentWidth,
         height: contentHeight,
         child: CustomPaint(
-          painter: _SheetPainter(arrangement, scale, direction),
+          painter: _SheetPainter(
+            arrangement,
+            scale,
+            direction,
+            palette.chorusFrame,
+          ),
         ),
       );
 
@@ -77,72 +94,149 @@ class _Glyph {
 }
 
 class _Row {
-  const _Row(this.blocks, this.height, this.line);
+  _Row(this.blocks, this.height, this.line);
 
   final List<_Glyph> blocks;
   final double height;
   final SheetLine line;
 
-  double get width =>
-      blocks.fold(0, (max, glyph) => math.max(max, glyph.right));
+  late final double width =
+      blocks.fold<double>(0, (max, glyph) => math.max(max, glyph.right)) +
+      (line.chorus ? _chorusPadding.horizontal : 0);
   bool get space => line.kind == LineKind.space;
 }
 
 class _Geometry {
-  _Geometry(Song song, int shift, bool showChords, TextDirection direction)
-    : rows = [
-        for (final line in song.lines)
-          if (showChords ||
-              line.kind != LineKind.inline &&
-                  (line.kind != LineKind.lyrics ||
-                      line.text.replaceAll(chordMarker, '').trim().isNotEmpty))
-            _layout(
-              line,
-              (chord) => song.formatChord(chord, shift),
-              showChords,
-              direction,
-            ),
-      ];
+  _Geometry(
+    Song song,
+    int shift,
+    bool showChords,
+    TextDirection direction,
+    AppPalette palette, {
+    double? wrapWidth,
+  }) : rows = [
+         for (final line in song.lines)
+           if (showChords ||
+               line.kind != LineKind.inline &&
+                   (line.kind != LineKind.lyrics ||
+                       line.text.replaceAll(chordMarker, '').trim().isNotEmpty))
+             ..._wrapLine(
+               line,
+               (chord) => song.formatChord(chord, shift),
+               showChords,
+               direction,
+               palette,
+               wrapWidth,
+             ),
+       ];
 
   final List<_Row> rows;
 
-  static const _lyrics = TextStyle(color: text, fontSize: 23, height: 1.24);
+  static const _lyrics = TextStyle(fontSize: 23, height: 1.24);
   static const _chorus = TextStyle(
-    color: text,
     fontSize: 23,
     height: 1.24,
     fontWeight: FontWeight.w600,
   );
   static const _chord = TextStyle(
-    color: lime,
     fontSize: 21,
     height: 1.12,
     fontWeight: FontWeight.w800,
   );
   static const _comment = TextStyle(
-    color: sky,
     fontSize: 19,
     height: 1.25,
     fontStyle: FontStyle.italic,
   );
   static const _section = TextStyle(
-    color: sky,
     fontSize: 19,
     height: 1.25,
     fontWeight: FontWeight.w800,
   );
   static const _fixed = TextStyle(
-    color: text,
     fontSize: 20,
     height: 1.22,
     fontFamily: 'monospace',
   );
+
+  static final _wrapTokens = RegExp(r'\[[^\[\]]+\]|\s+');
+
+  static List<_Row> _wrapLine(
+    SheetLine line,
+    String Function(String) formatChord,
+    bool chords,
+    TextDirection direction,
+    AppPalette palette,
+    double? wrapWidth,
+  ) {
+    final whole = _layout(line, formatChord, chords, direction, palette);
+    if (wrapWidth == null ||
+        whole.width <= wrapWidth ||
+        line.kind == LineKind.fixed ||
+        line.kind == LineKind.space) {
+      return [whole];
+    }
+
+    // Only chord runs can break between adjacent chord markers. Lyrics break
+    // at whitespace so bracketed chords and mid-word chord changes stay intact.
+    final chordRun = line.text.replaceAll(chordMarker, '').trim().isEmpty;
+    final breaks = [
+      for (final token in _wrapTokens.allMatches(line.text))
+        if (token.end < line.text.length &&
+            (chordRun || !token[0]!.startsWith('[')))
+          token.end,
+      line.text.length,
+    ];
+    if (breaks.length == 1) return [whole];
+
+    _Row measure(int start, int end) => _layout(
+      SheetLine(
+        line.text.substring(start, end).trim(),
+        line.kind,
+        chorus: line.chorus,
+      ),
+      formatChord,
+      chords,
+      direction,
+      palette,
+    );
+
+    void disposeRow(_Row? row) {
+      for (final glyph in row?.blocks ?? const <_Glyph>[]) {
+        glyph.painter.dispose();
+      }
+    }
+
+    final wrapped = <_Row>[];
+    var start = 0;
+    var lastEnd = 0;
+    _Row? pending;
+    for (final end in breaks) {
+      if (line.text.substring(start, end).trim().isEmpty) continue;
+      var candidate = measure(start, end);
+      if (candidate.width > wrapWidth && pending != null) {
+        wrapped.add(pending);
+        start = lastEnd;
+        disposeRow(candidate);
+        candidate = measure(start, end);
+      } else {
+        disposeRow(pending);
+      }
+      pending = candidate;
+      lastEnd = end;
+    }
+    if (pending == null) return [whole];
+    disposeRow(whole);
+    wrapped.add(pending);
+    return wrapped;
+  }
 
   static _Row _layout(
     SheetLine line,
     String Function(String) formatChord,
     bool chords,
     TextDirection direction,
+    AppPalette palette,
   ) {
     final blocks = <_Glyph>[];
     void add(String value, TextStyle style, double x, double y) {
@@ -153,21 +247,24 @@ class _Geometry {
       case LineKind.space:
         return _Row(blocks, 13, line);
       case LineKind.section:
-        add(line.text, _section, 0, 3);
+        add(line.text, _section.copyWith(color: palette.info), 0, 3);
         return _Row(blocks, 32, line);
       case LineKind.fixed:
-        add(line.text, _fixed, 0, 0);
+        add(line.text, _fixed.copyWith(color: palette.foreground), 0, 0);
         return _Row(blocks, 26, line);
       case LineKind.comment:
       case LineKind.lyrics:
       case LineKind.inline:
         final comment = line.kind == LineKind.comment;
         final inline = line.kind == LineKind.inline || comment;
-        final lyricStyle = comment
-            ? _comment
-            : line.chorus
-            ? _chorus
-            : _lyrics;
+        final lyricStyle =
+            (comment
+                    ? _comment
+                    : line.chorus
+                    ? _chorus
+                    : _lyrics)
+                .copyWith(color: comment ? palette.info : palette.foreground);
+        final chordStyle = _chord.copyWith(color: palette.accent);
         final matches = chordMarker.allMatches(line.text).toList();
         if (!chords || matches.isEmpty) {
           add(
@@ -197,7 +294,7 @@ class _Geometry {
             x = blocks.last.right;
           }
           final chordX = math.max(x, chordEdge);
-          add(formatChord(match[1]!), _chord, chordX, 0);
+          add(formatChord(match[1]!), chordStyle, chordX, 0);
           chordEdge = blocks.last.right + 8;
           x = inline ? chordEdge : chordX;
           start = match.end;
@@ -211,17 +308,12 @@ class _Geometry {
 
   _Arrangement bestFit(Size size) {
     var best = single;
-    var bestScale = best.scaleFor(size);
+    var bestScore = best.scaleFor(size);
     final maxColumns = size.width < 430
         ? 1
         : size.width < 820
         ? 2
         : 3;
-    final heights = <double>[0];
-    final widths = <double>[for (final row in rows) row.width];
-    for (final row in rows) {
-      heights.add(heights.last + row.height);
-    }
     // Trim blank rows at column boundaries. A split after a section heading
     // would separate it from the music it describes.
     final slices = <(int, int), _Column>{};
@@ -232,16 +324,15 @@ class _Geometry {
       while (end > start && rows[end - 1].space) {
         end--;
       }
-      var width = 0.0;
-      for (var index = start; index < end; index++) {
-        width = math.max(width, widths[index]);
-      }
-      return _Column(
-        rows.getRange(start, end),
-        width: width,
-        height: heights[end] - heights[start],
-      );
+      return _Column(rows.getRange(start, end));
     });
+
+    int breakPenalty(int index) {
+      final before = rows[index - 1];
+      final crossesChorus = before.line.chorus && rows[index].line.chorus;
+      return (before.space ? 0 : 1) + (crossesChorus ? 1 : 0);
+    }
+
     final splits = [
       for (var index = 2; index < rows.length - 1; index++)
         if (!rows[index].space && rows[index - 1].line.kind != LineKind.section)
@@ -254,16 +345,26 @@ class _Geometry {
     ];
     void consider(List<_Column> columns, int midVerseBreaks) {
       final option = _Arrangement(columns);
-      final scale = option.scaleFor(size) * math.pow(.97, midVerseBreaks);
-      if (scale > bestScale * 1.001) {
+      final shortest = columns.fold(
+        option.height,
+        (height, column) => math.min(height, column.height),
+      );
+      final balance = shortest / option.height;
+      // Keep short fragments with the music around them, and favor balanced
+      // columns when the available text sizes are similar.
+      if (balance < .60) return;
+      final breaks = midVerseBreaks + columns.length - 1;
+      final score =
+          option.scaleFor(size) * math.pow(.97, breaks) * (.9 + .1 * balance);
+      if (score > bestScore * 1.001) {
         best = option;
-        bestScale = scale;
+        bestScore = score;
       }
     }
 
     if (maxColumns >= 2 && rows.length >= 8) {
       for (final first in boundaries) {
-        final firstPenalty = rows[first - 1].space ? 0 : 1;
+        final firstPenalty = breakPenalty(first);
         consider([column(0, first), column(first, rows.length)], firstPenalty);
         if (maxColumns < 3 || rows.length < 14) continue;
         for (final second in boundaries) {
@@ -272,7 +373,7 @@ class _Geometry {
             column(0, first),
             column(first, second),
             column(second, rows.length),
-          ], firstPenalty + (rows[second - 1].space ? 0 : 1));
+          ], firstPenalty + breakPenalty(second));
         }
       }
     }
@@ -281,13 +382,51 @@ class _Geometry {
 }
 
 class _Column {
-  _Column(this.rows, {double? width, double? height})
-    : width = width ?? rows.fold(0, (max, row) => math.max(max, row.width)),
-      height = height ?? rows.fold(0, (sum, row) => sum + row.height);
+  _Column(this.rows) {
+    var inChorus = false;
+    for (final row in rows) {
+      width = math.max(width, row.width);
+      height += row.height;
+      if (row.line.chorus && !inChorus) height += _chorusPadding.vertical;
+      inChorus = row.line.chorus;
+    }
+  }
 
   final Iterable<_Row> rows;
-  final double width;
-  final double height;
+  double width = 0;
+  double height = 0;
+
+  // Position only the selected columns. Candidate layouts need just the size.
+  late final positions = _positionRows();
+
+  ({List<({_Row row, double top})> rows, List<Rect> frames}) _positionRows() {
+    final positions = <({_Row row, double top})>[];
+    final frames = <Rect>[];
+    var top = 0.0;
+    double? frameTop;
+    void closeFrame() {
+      if (frameTop case final start?) {
+        top += _chorusPadding.bottom;
+        frames.add(Rect.fromLTRB(0, start, width, top));
+        frameTop = null;
+      }
+    }
+
+    for (final row in rows) {
+      if (row.line.chorus) {
+        if (frameTop == null) {
+          frameTop = top;
+          top += _chorusPadding.top;
+        }
+      } else {
+        closeFrame();
+      }
+      positions.add((row: row, top: top));
+      top += row.height;
+    }
+    closeFrame();
+    return (rows: positions, frames: frames);
+  }
 }
 
 class _Arrangement {
@@ -309,24 +448,41 @@ class _Arrangement {
 }
 
 class _SheetPainter extends CustomPainter {
-  _SheetPainter(this.arrangement, this.scale, this.direction);
+  _SheetPainter(this.arrangement, this.scale, this.direction, this.chorusFrame);
 
   final _Arrangement arrangement;
   final double scale;
   final TextDirection direction;
+  final Color chorusFrame;
 
   @override
   void paint(Canvas canvas, Size size) {
     canvas.save();
     canvas.scale(scale);
+    final fill = Paint()..color = chorusFrame.withValues(alpha: .10);
+    final outline = Paint()
+      ..color = chorusFrame
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.4;
     var left = 0.0;
     for (final column in arrangement.columns) {
-      var top = 0.0;
-      for (final row in column.rows) {
+      for (final frame in column.positions.frames) {
+        final box = RRect.fromRectAndRadius(
+          frame.shift(Offset(left, 0)).deflate(outline.strokeWidth / 2),
+          const Radius.circular(7),
+        );
+        canvas
+          ..drawRRect(box, fill)
+          ..drawRRect(box, outline);
+      }
+      for (final (:row, :top) in column.positions.rows) {
+        final indent = row.line.chorus ? _chorusPadding.left : 0.0;
         for (final glyph in row.blocks) {
-          glyph.painter.paint(canvas, Offset(left + glyph.x, top + glyph.y));
+          glyph.painter.paint(
+            canvas,
+            Offset(left + indent + glyph.x, top + glyph.y),
+          );
         }
-        top += row.height;
       }
       left += column.width + _Arrangement.gap;
     }
@@ -339,9 +495,8 @@ class _SheetPainter extends CustomPainter {
     return [
       for (final column in arrangement.columns)
         ...(() {
-          var top = 0.0;
           final result = <CustomPainterSemantics>[];
-          for (final row in column.rows) {
+          for (final (:row, :top) in column.positions.rows) {
             if (row.blocks.isNotEmpty) {
               result.add(
                 CustomPainterSemantics(
@@ -360,7 +515,6 @@ class _SheetPainter extends CustomPainter {
                 ),
               );
             }
-            top += row.height;
           }
           left += column.width + _Arrangement.gap;
           return result;
@@ -370,7 +524,9 @@ class _SheetPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_SheetPainter oldDelegate) =>
-      oldDelegate.arrangement != arrangement || oldDelegate.scale != scale;
+      oldDelegate.arrangement != arrangement ||
+      oldDelegate.scale != scale ||
+      oldDelegate.chorusFrame != chorusFrame;
 
   @override
   bool shouldRebuildSemantics(_SheetPainter oldDelegate) =>

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart' show ThemeMode;
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -35,22 +36,121 @@ class SetSong {
   };
 }
 
+class _PlaylistFile {
+  const _PlaylistFile(this.root, this.path, this.text);
+
+  factory _PlaylistFile.fromJson(Map<String, dynamic> json) => _PlaylistFile(
+    json['root'] as String,
+    json['path'] as String,
+    json['text'] as String,
+  );
+
+  final String root;
+  final String path;
+  final String text;
+
+  Map<String, String> toJson() => {'root': root, 'path': path, 'text': text};
+}
+
+class _PlaylistDocument {
+  _PlaylistDocument(String text)
+    : newline = _lineBreak.firstMatch(text)?.group(0) ?? '\n',
+      lines = text.split(_lineBreak);
+
+  static final _lineBreak = RegExp(r'\r\n|\n|\r');
+  final String newline;
+  final List<String> lines;
+
+  static bool _isEntry(String line) {
+    final trimmed = line.trim();
+    return trimmed.isNotEmpty && !trimmed.startsWith('#');
+  }
+
+  late final int _header = lines.indexWhere(_isEntry);
+  String? get title => _header < 0 ? null : lines[_header].trim();
+  Iterable<String> get labels => _header < 0
+      ? const []
+      : lines.skip(_header + 1).where(_isEntry).map((line) => line.trim());
+
+  String withOrder(List<String> labels) {
+    final order = labels.iterator;
+    final original = {
+      for (final line in lines.skip(_header + 1).where(_isEntry))
+        line.trim(): line,
+    };
+    final result = lines.take(_header + 1).toList();
+    var lastSong = result.length;
+    for (final line in lines.skip(_header + 1)) {
+      if (!_isEntry(line)) {
+        result.add(line);
+      } else {
+        if (order.moveNext()) {
+          result.add(original[order.current] ?? order.current);
+        }
+        lastSong = result.length;
+      }
+    }
+    final extras = <String>[];
+    while (order.moveNext()) {
+      extras.add(original[order.current] ?? order.current);
+    }
+    result.insertAll(lastSong, extras);
+    return result.join(newline);
+  }
+}
+
 class Setlist {
   Setlist(this.id, this.name, this.entries);
 
-  factory Setlist.fromJson(Map<String, dynamic> json) => Setlist(
-    json['id'] as String,
-    json['name'] as String,
-    (json['entries'] as List)
-        .map((entry) => SetSong.fromJson(entry as Map<String, dynamic>))
-        .toList(),
-  );
+  factory Setlist.fromJson(Map<String, dynamic> json) =>
+      Setlist(
+          json['id'] as String,
+          json['name'] as String,
+          (json['entries'] as List)
+              .map((entry) => SetSong.fromJson(entry as Map<String, dynamic>))
+              .toList(),
+        )
+        .._file = json['file'] is Map<String, dynamic>
+            ? _PlaylistFile.fromJson(json['file'] as Map<String, dynamic>)
+            : null;
 
   final String id;
   String name;
   List<SetSong> entries;
+  _PlaylistFile? _file;
 
-  Map<String, Object> toJson() => {'id': id, 'name': name, 'entries': entries};
+  static final _datePattern = RegExp(
+    r'(?<!\d)(\d{1,4})[-_./](\d{1,2})[-_./](\d{1,4})(?!\d)',
+  );
+  static final _yearPattern = RegExp(r'^\s*(\d{4})(?!\d|[-_./]\d)');
+
+  int? get _dateKey {
+    for (final match in _datePattern.allMatches(name)) {
+      final first = match[1]!;
+      final last = match[3]!;
+      final yearFirst = first.length == 4 && last.length <= 2;
+      if (!yearFirst && (last.length != 4 || first.length > 2)) continue;
+      final year = int.parse(yearFirst ? first : last);
+      final month = int.parse(match[2]!);
+      final day = int.parse(yearFirst ? last : first);
+      final date = DateTime.utc(year, month, day);
+      if (year > 0 &&
+          date.year == year &&
+          date.month == month &&
+          date.day == day) {
+        return year * 10000 + month * 100 + day;
+      }
+    }
+    final year = int.tryParse(_yearPattern.firstMatch(name)?[1] ?? '');
+    return year == null || year == 0 ? null : year * 10000;
+  }
+
+  Map<String, Object> toJson() => {
+    'id': id,
+    'name': name,
+    'entries': entries,
+    'file': ?_file,
+  };
 }
 
 class SourceFile {
@@ -108,12 +208,15 @@ class Library extends ChangeNotifier {
 
   final SetlistStorage storage;
   final PCloud cloud = PCloud();
+  final appearance = ValueNotifier(ThemeMode.dark);
   SongSource source = _demo;
   List<Song> songs = [];
   Map<String, Song> byId = {};
   final sets = <Setlist>[];
+  bool _newestSetlistsFirst = true;
   final _imports = <String>{};
   final songShifts = <String, int>{};
+  final _songEdits = <String, String>{};
   bool busy = true;
   String? issue;
   String? progress;
@@ -133,8 +236,13 @@ class Library extends ChangeNotifier {
           ),
         );
         _imports.addAll((prefs['imports'] as List).cast<String>());
+        _newestSetlistsFirst = prefs['newestSetlistsFirst'] != false;
         songShifts.addAll((prefs['shifts'] as Map? ?? {}).cast<String, int>());
+        appearance.value =
+            ThemeMode.values.asNameMap()[prefs['themeMode']] ?? ThemeMode.dark;
       }
+      final edits = await storage.read('song-edits');
+      if (edits != null) _songEdits.addAll(edits.cast<String, String>());
       final previous = await storage.read('source');
       if (previous != null) source = SongSource.fromJson(previous);
       _index();
@@ -161,6 +269,18 @@ class Library extends ChangeNotifier {
       busy = false;
       notifyListeners();
     }
+  }
+
+  void setThemeMode(ThemeMode mode) {
+    if (appearance.value == mode) return;
+    appearance.value = mode;
+    _save();
+  }
+
+  @override
+  void dispose() {
+    appearance.dispose();
+    super.dispose();
   }
 
   Future<void> useFolder(String path) => _load(() => _readLocal(path, source));
@@ -218,7 +338,7 @@ class Library extends ChangeNotifier {
     songs =
         [
           for (final entry in source.files.entries)
-            if (isSong(entry.key)) Song.parse(entry.key, entry.value.text),
+            if (isSong(entry.key)) Song.parse(entry.key, songText(entry.key)!),
         ]..sort((a, b) {
           final result = a.title.trim().toLowerCase().compareTo(
             b.title.trim().toLowerCase(),
@@ -229,19 +349,153 @@ class Library extends ChangeNotifier {
     byId = {for (final song in songs) song.id: song};
   }
 
+  String? songText(String id) {
+    final original = source.files[id]?.text;
+    if (original == null) return null;
+    return _songEdits[_songKey(id)] ?? original;
+  }
+
+  Future<Song> saveTransposedSong(String id, int shift) async {
+    final song = byId[id];
+    final current = songText(id);
+    if (song == null || current == null) {
+      throw const LibraryException(
+        'The chart is unavailable. Reopen it before saving.',
+      );
+    }
+    if (song.transposedKey(shift) == null) {
+      throw const LibraryException(
+        'Add a key or chord to the chart before saving a transposition.',
+      );
+    }
+    return saveSong(
+      id: id,
+      sourceIdentity: source.identity,
+      expected: current,
+      updated: song.transposeSource(current, shift),
+      resetKeyOffsets: true,
+    );
+  }
+
+  Future<Song> saveSong({
+    required String id,
+    required String sourceIdentity,
+    required String expected,
+    required String updated,
+    bool resetKeyOffsets = false,
+  }) async {
+    if (busy) {
+      throw const LibraryException(
+        'The library is busy. Try saving again shortly.',
+      );
+    }
+    final original = source.files[id]?.text;
+    if (source.identity != sourceIdentity ||
+        original == null ||
+        songText(id) != expected ||
+        !isSong(id)) {
+      throw const LibraryException(
+        'This chart has changed since you opened it. Copy your edits before reopening the chart.',
+      );
+    }
+    busy = true;
+    issue = null;
+    notifyListeners();
+    try {
+      if (source.kind == 'local') {
+        final saved = await _writeLocalFile(source.path, id, original, updated);
+        source = SongSource('local', source.path, {...source.files, id: saved});
+        try {
+          await storage.write('source', source.toJson());
+        } on FileSystemException {
+          issue = 'The song file was saved. The offline cache could not be updated.';
+        }
+      } else {
+        await storage.writeOfflineChart(
+          source,
+          id,
+          updated,
+          previousEdit: _songEdits[_songKey(id)],
+          create: resetKeyOffsets,
+        );
+        final edits = {..._songEdits};
+        final key = _songKey(id);
+        if (updated == original) {
+          edits.remove(key);
+        } else {
+          edits[key] = updated;
+        }
+        await storage.write('song-edits', edits);
+        _songEdits
+          ..clear()
+          ..addAll(edits);
+      }
+      if (resetKeyOffsets) {
+        var changed = songShifts.remove(_songKey(id)) != null;
+        for (final set in sets) {
+          if (!set.entries.any(
+            (entry) => entry.songId == id && entry.shift != 0,
+          )) {
+            continue;
+          }
+          set.entries = [
+            for (final entry in set.entries)
+              if (entry.songId == id) entry.transpose(0) else entry,
+          ];
+          changed = true;
+        }
+        if (changed) {
+          _save();
+          await _pendingSave;
+        }
+      }
+      _index();
+      return byId[id]!;
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
   Song? resolve(SetSong entry) => byId[entry.songId];
 
-  String _shiftId(String songId) => '${source.identity}:$songId';
-  int shiftFor(String songId) => songShifts[_shiftId(songId)] ?? 0;
+  String _songKey(String songId) => '${source.identity}:$songId';
+  int shiftFor(String songId) => songShifts[_songKey(songId)] ?? 0;
 
   void changeSongKey(String songId, int shift) {
-    final key = _shiftId(songId);
+    final key = _songKey(songId);
     if (shift == 0) {
       songShifts.remove(key);
     } else {
       songShifts[key] = shift;
     }
     _save();
+  }
+
+  bool get newestSetlistsFirst => _newestSetlistsFirst;
+
+  List<Setlist> get orderedSetlists {
+    final dated = [for (final set in sets) (set: set, date: set._dateKey)];
+    dated.sort((left, right) {
+      final order = switch ((left.date, right.date)) {
+        (null, null) => 0,
+        (null, _) => 1,
+        (_, null) => -1,
+        (final a?, final b?) =>
+          _newestSetlistsFirst ? b.compareTo(a) : a.compareTo(b),
+      };
+      if (order != 0) return order;
+      return left.set.name.toLowerCase().compareTo(
+        right.set.name.toLowerCase(),
+      );
+    });
+    return [for (final entry in dated) entry.set];
+  }
+
+  Future<void> reverseSetlistOrder() {
+    _newestSetlistsFirst = !_newestSetlistsFirst;
+    _save();
+    return _pendingSave;
   }
 
   Setlist create(String name) {
@@ -284,6 +538,98 @@ class Library extends ChangeNotifier {
       SetSong(song.id, song.title, shift: shiftFor(song.id)),
   ]);
 
+  Future<void> moveSong(Setlist set, SetSong entry, int to) async {
+    if (busy) {
+      throw const LibraryException(
+        'The library is busy. Try moving the song again shortly.',
+      );
+    }
+    final from = set.entries.indexOf(entry);
+    if (!sets.contains(set) || from < 0 || to < 0 || to >= set.entries.length) {
+      throw const LibraryException(
+        'The setlist changed. Choose the song position again.',
+      );
+    }
+    if (from == to) return;
+
+    final entries = [...set.entries];
+    entries.insert(to, entries.removeAt(from));
+    busy = true;
+    notifyListeners();
+    try {
+      final original = set._file;
+      if (original != null) {
+        final document = _PlaylistDocument(original.text);
+        final knownLabels = document.labels.toSet();
+        final text = document.withOrder([
+          for (final item in entries)
+            if (knownLabels.contains(item.label))
+              item.label
+            else
+              _playlistLabel(item),
+        ]);
+        await _writeLocalFile(
+          original.root,
+          original.path,
+          original.text,
+          text,
+        );
+        set._file = _PlaylistFile(original.root, original.path, text);
+      } else {
+        set._file = await _createPlaylistFile(set, entries);
+      }
+      edit(set, entries);
+      await _pendingSave;
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  String _playlistLabel(SetSong entry) {
+    final song = resolve(entry);
+    // Keep imported references, including symbols in their key annotations.
+    if (song == null || entry.label != song.title || song.artist.isEmpty) {
+      return entry.label;
+    }
+    return '${song.title} - ${song.artist}';
+  }
+
+  Future<_PlaylistFile> _createPlaylistFile(
+    Setlist set,
+    List<SetSong> entries,
+  ) async {
+    final local = source.kind == 'local';
+    final folder = local
+        ? Directory(source.path)
+        : await storage.playlistDirectory();
+    final root = await folder.resolveSymbolicLinks();
+    final cleaned = set.name
+        .replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1F]'), '_')
+        .replaceFirst(RegExp(r'^[.\s]+'), '');
+    final basename = cleaned.isEmpty
+        ? 'Setlist'
+        : String.fromCharCodes(cleaned.runes.take(60));
+    var filename = '$basename.lst';
+    var suffix = 2;
+    while ((local && source.files.containsKey(filename)) ||
+        await FileSystemEntity.type(
+              '$root${Platform.pathSeparator}$filename',
+              followLinks: false,
+            ) !=
+            FileSystemEntityType.notFound) {
+      filename = '$basename ${suffix++}.lst';
+    }
+    final text = [
+      set.name,
+      for (final entry in entries) _playlistLabel(entry),
+      '',
+    ].join('\n');
+    await _writeLocalFile(root, filename, null, text);
+    if (local) _imports.add('${source.identity}/$filename');
+    return _PlaylistFile(root, filename, text);
+  }
+
   void _importLists() {
     final known = <String, Set<String>>{};
     for (final song in songs) {
@@ -321,19 +667,9 @@ class Library extends ChangeNotifier {
       }, orElse: () => candidates.first);
     }
 
-    var changed = false;
-    for (final item in source.files.entries) {
-      if (!isSetlist(item.key)) continue;
-      final importId = '${source.identity}/${item.key}';
-      if (_imports.contains(importId)) continue;
-      final lines = const LineSplitter()
-          .convert(item.value.text.replaceFirst('\uFEFF', ''))
-          .map((line) => line.trim())
-          .where((line) => line.isNotEmpty && !line.startsWith('#'))
-          .toList();
-      if (lines.isEmpty) continue;
+    List<SetSong> parseEntries(Iterable<String> labels) {
       final entries = <SetSong>[];
-      for (final label in lines.skip(1)) {
+      for (final label in labels) {
         final path = label
             .replaceFirst(SetSong._writtenKey, '')
             .replaceAll('\\', '/');
@@ -350,7 +686,79 @@ class Library extends ChangeNotifier {
           entries.add(entry.transpose(distance > 6 ? distance - 12 : distance));
         }
       }
-      sets.add(Setlist(_id(), lines.first, entries));
+      return entries;
+    }
+
+    var changed = false;
+    final documents = {
+      for (final item in source.files.entries)
+        if (isSetlist(item.key)) item.key: _PlaylistDocument(item.value.text),
+    };
+    for (final item in documents.entries) {
+      final document = item.value;
+      final title = document.title;
+      if (title == null) continue;
+      final id = item.key;
+      final importId = '${source.identity}/$id';
+      final text = source.files[id]!.text;
+      final localFile = source.kind == 'local'
+          ? _PlaylistFile(source.path, id, text)
+          : null;
+
+      if (_imports.contains(importId)) {
+        if (localFile == null) continue;
+        final linked = sets
+            .where(
+              (set) =>
+                  set._file?.root == localFile.root && set._file?.path == id,
+            )
+            .firstOrNull;
+        if (linked != null) {
+          if (linked._file!.text == text) continue;
+          if (_PlaylistDocument(linked._file!.text).title != title) {
+            linked.name = title;
+          }
+          final prior = <String, List<SetSong>>{};
+          final oldLabels = _PlaylistDocument(linked._file!.text).labels
+              .toSet();
+          for (final entry in linked.entries) {
+            final label = oldLabels.contains(entry.label)
+                ? entry.label
+                : _playlistLabel(entry);
+            prior.putIfAbsent(label, () => []).add(entry);
+          }
+          linked.entries = [
+            for (final entry in parseEntries(document.labels))
+              if (prior[entry.label]?.isNotEmpty ?? false)
+                entry.transpose(prior[entry.label]!.removeAt(0).shift)
+              else
+                entry,
+          ];
+          linked._file = localFile;
+          changed = true;
+        } else if (documents.values
+                .where((other) => other.title == title)
+                .length ==
+            1) {
+          // Older versions saved copies without remembering their original path.
+          final matches = sets
+              .where((set) => set.name == title && set._file == null)
+              .toList();
+          final labels = document.labels.toSet();
+          if (matches.length == 1 &&
+              matches.single.entries.any(
+                (entry) => labels.contains(entry.label),
+              )) {
+            matches.single._file = localFile;
+            changed = true;
+          }
+        }
+        continue;
+      }
+
+      sets.add(
+        Setlist(_id(), title, parseEntries(document.labels)).._file = localFile,
+      );
       _imports.add(importId);
       changed = true;
     }
@@ -362,6 +770,8 @@ class Library extends ChangeNotifier {
       'sets': sets,
       'imports': _imports.toList(),
       'shifts': songShifts,
+      'themeMode': appearance.value.name,
+      'newestSetlistsFirst': _newestSetlistsFirst,
     });
     _pendingSave = _pendingSave.then((_) async {
       try {
@@ -426,6 +836,52 @@ class SetlistStorage {
     }
   }
 
+  Future<Directory> playlistDirectory() =>
+      Directory('${_directory!.path}/playlists').create(recursive: true);
+
+  Future<void> writeOfflineChart(
+    SongSource source,
+    String id,
+    String text, {
+    required String? previousEdit,
+    required bool create,
+  }) async {
+    final separator = Platform.pathSeparator;
+    final folders = [
+      'charts',
+      source.kind,
+      if (source.account.isNotEmpty) source.account.replaceAll(':', '-'),
+      for (final part in source.path.split('/'))
+        if (part.isNotEmpty) 'folder-$part',
+      'songs',
+      ...id.split('/'),
+    ];
+    if (folders.any(
+      (part) =>
+          part.isEmpty ||
+          part == '.' ||
+          part == '..' ||
+          part.contains(separator),
+    )) {
+      throw const LibraryException(
+        'The chart cannot be saved at its offline path.',
+      );
+    }
+    final relative = folders.join('/');
+    final root = await _directory!.resolveSymbolicLinks();
+    final file = File('$root$separator${folders.join(separator)}');
+    final exists = await file.exists();
+    if (!exists && !create) return;
+
+    String? expected;
+    if (exists) {
+      expected = previousEdit ?? decodeSong(await file.readAsBytes());
+    } else {
+      await file.parent.create(recursive: true);
+    }
+    await _writeLocalFile(root, relative, expected, text);
+  }
+
   Future<Map<String, dynamic>?> read(String name) async {
     final file = File('${_directory!.path}/$name.json');
     if (!await file.exists()) return null;
@@ -469,6 +925,89 @@ Future<SongSource> _readLocal(String path, SongSource previous) async {
         : SourceFile(decodeSong(await entity.readAsBytes()), revision);
   }
   return SongSource('local', root, files);
+}
+
+Future<SourceFile> _writeLocalFile(
+  String root,
+  String id,
+  String? expected,
+  String updated,
+) async {
+  final separator = Platform.pathSeparator;
+  final prefix = root.endsWith(separator) ? root : '$root$separator';
+  final file = File('$prefix${id.replaceAll('/', separator)}');
+  if (await file.parent.resolveSymbolicLinks() != file.parent.path) {
+    throw const LibraryException(
+      'The file path has changed. Refresh the folder and try again.',
+    );
+  }
+  Future<List<int>?> readExisting() async {
+    final type = await FileSystemEntity.type(file.path, followLinks: false);
+    if (type == FileSystemEntityType.notFound) return null;
+    if (type != FileSystemEntityType.file) {
+      throw const LibraryException(
+        'The path no longer points to a regular file.',
+      );
+    }
+    return file.readAsBytes();
+  }
+
+  final before = await readExisting();
+  const conflict = LibraryException(
+    'The file has changed on disk. Refresh the folder before trying again.',
+  );
+  if ((before == null ? null : decodeSong(before)) != expected) throw conflict;
+  List<int> encoded = utf8.encode(updated);
+  if (before != null) {
+    try {
+      utf8.decode(before);
+      const bom = [0xef, 0xbb, 0xbf];
+      if (!updated.startsWith('\uFEFF') &&
+          before.length >= 3 &&
+          listEquals(before.take(3).toList(), bom)) {
+        encoded = [...bom, ...encoded];
+      }
+    } on FormatException {
+      if (updated.codeUnits.every((unit) => unit <= 255)) {
+        encoded = latin1.encode(updated);
+      }
+    }
+  }
+
+  final scratch = await file.parent.createTemp('.chordprosetlists-');
+  try {
+    final pending = File('${scratch.path}${separator}content');
+    if (Platform.isLinux && before != null) {
+      final copy = await Process.run('cp', [
+        '--preserve=mode',
+        '--',
+        file.path,
+        pending.path,
+      ]);
+      if (copy.exitCode != 0) {
+        throw const LibraryException(
+          'Could not prepare an editable copy of this file. Check its permissions.',
+        );
+      }
+    }
+    await pending.writeAsBytes(encoded, flush: true);
+    if (await file.parent.resolveSymbolicLinks() != file.parent.path ||
+        !listEquals(before, await readExisting())) {
+      throw conflict;
+    }
+    final stat = await pending.stat();
+    await pending.rename(file.path);
+    return SourceFile(
+      decodeSong(encoded),
+      '${stat.modified.microsecondsSinceEpoch}:${stat.size}',
+    );
+  } finally {
+    try {
+      await scratch.delete(recursive: true);
+    } on FileSystemException {
+      // A temporary folder cleanup failure does not invalidate a saved chart.
+    }
+  }
 }
 
 class PCloud {

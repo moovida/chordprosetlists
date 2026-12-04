@@ -1,9 +1,13 @@
 import 'dart:io';
 
 import 'package:chordprosetlists/chordpro.dart';
+import 'package:chordprosetlists/editor.dart';
 import 'package:chordprosetlists/library.dart';
 import 'package:chordprosetlists/main.dart';
+import 'package:chordprosetlists/sheet.dart';
+import 'package:chordprosetlists/theme.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -44,6 +48,82 @@ e|---|
     },
   );
 
+  test(
+    'rewrites source chord symbols and keys while preserving other text',
+    () {
+      const raw =
+          '{title: Evening [C]}\r\n{key: C}\r\n'
+          '# [C] belongs to a comment\r\n'
+          '[C]Opening [Am/E]line [D7/5-] [Bridge]\r\n'
+          '{inline:[SOL/SI] [DO]}\r\n'
+          '{start_of_grid}\r\n| C Am/E | F [ C ] |\r\n{end_of_grid}\r\n'
+          '{sot}\r\ne|--[C]--|\r\n{eot}\r\n'
+          '{key: G}\r\n[G]Modulation';
+      final song = Song.parse('evening.pro', raw);
+      expect(
+        song.transposeSource(raw, 2),
+        '{title: Evening [C]}\r\n{key: D}\r\n'
+        '# [C] belongs to a comment\r\n'
+        '[D]Opening [Bm/F#]line [E7/5-] [Bridge]\r\n'
+        '{inline:[LA/DO#] [RE]}\r\n'
+        '{start_of_grid}\r\n| D Bm/F# | G [ D ] |\r\n{end_of_grid}\r\n'
+        '{sot}\r\ne|--[C]--|\r\n{eot}\r\n'
+        '{key: A}\r\n[A]Modulation',
+      );
+
+      const unkeyed = '{title: Dawn}\r\n[C#m/G#]Morning';
+      expect(
+        Song.parse('dawn.pro', unkeyed).transposeSource(unkeyed, 1),
+        '{key: Dm}\r\n{title: Dawn}\r\n[Dm/A]Morning',
+      );
+    },
+  );
+
+  test(
+    'orders dated setlists in both directions and keeps undated names last',
+    () async {
+      final folder = await Directory.systemTemp.createTemp(
+        'chordprosetlists-sort-',
+      );
+      addTearDown(() => folder.delete(recursive: true));
+      final library = Library(storage: SetlistStorage(folder));
+      const names = [
+        'Simon',
+        '2026 Generica',
+        '09.08.2025 Rehearsal',
+        '2026-06-05 Festa Tom',
+        '2025_10_10 Nuechterne Trinker',
+        '2026-02-31 Invalid',
+      ];
+      library.sets.addAll([for (final name in names) Setlist(name, name, [])]);
+
+      List<String> sortedNames() =>
+          library.orderedSetlists.map((set) => set.name).toList();
+      expect(sortedNames(), [
+        names[3],
+        names[1],
+        names[4],
+        names[2],
+        names[5],
+        names[0],
+      ]);
+      await library.reverseSetlistOrder();
+      expect(sortedNames(), [
+        names[2],
+        names[4],
+        names[1],
+        names[3],
+        names[5],
+        names[0],
+      ]);
+      expect(library.sets.map((set) => set.name), names);
+      expect(
+        (await library.storage.read('setlists'))?['newestSetlistsFirst'],
+        false,
+      );
+    },
+  );
+
   test('imports nested SongBook setlists and reopens edited offline state', () async {
     final workspace = await Directory.systemTemp.createTemp(
       'chordprosetlists-test-',
@@ -68,6 +148,8 @@ e|---|
     final copy = library.duplicate(original);
     library.edit(copy, [copy.entries.first.transpose(3)]);
     library.delete(original);
+    library.setThemeMode(ThemeMode.light);
+    await library.reverseSetlistOrder();
     library.changeSongKey('song.pro', -2);
     // Disk writes run in order, even when several setlist edits occur together.
     Map<String, dynamic>? saved;
@@ -85,6 +167,462 @@ e|---|
     expect(reopened.sets.single.name, 'Practice copy');
     expect(reopened.sets.single.entries.single.shift, 3);
     expect(reopened.shiftFor('song.pro'), -2);
+    expect(reopened.appearance.value, ThemeMode.light);
+    expect(reopened.newestSetlistsFirst, isFalse);
+  });
+
+  test(
+    'relinks an existing playlist and writes song moves to the original file',
+    () async {
+      final workspace = await Directory.systemTemp.createTemp(
+        'chordprosetlists-move-',
+      );
+      addTearDown(() => workspace.delete(recursive: true));
+      final folder = await Directory('${workspace.path}/songs').create();
+      final nested = await Directory('${folder.path}/sets').create();
+      final data = await Directory('${workspace.path}/data').create();
+      final playlist = File('${nested.path}/Concert.lst');
+      const original =
+          'Concert\r\n  Lead [Am]  \r\n# midpoint\r\nCloser\r\nEncore\r\n';
+      await playlist.writeAsBytes([0xef, 0xbb, 0xbf, ...original.codeUnits]);
+      final storage = SetlistStorage(data);
+      final first = Library(storage: storage)..busy = false;
+      await first.useFolder(folder.path);
+      await first.reverseSetlistOrder();
+
+      final legacy = (await storage.read('setlists'))!;
+      final legacySet = (legacy['sets'] as List).single as Map<String, dynamic>;
+      legacySet.remove('file');
+      await storage.write('setlists', legacy.cast<String, Object>());
+
+      final library = Library(storage: storage);
+      await library.initialize();
+      final set = library.sets.single;
+      await library.moveSong(set, set.entries.first, 2);
+      const reordered =
+          'Concert\r\nCloser\r\n# midpoint\r\nEncore\r\n  Lead [Am]  \r\n';
+      expect(await playlist.readAsBytes(), [
+        0xef,
+        0xbb,
+        0xbf,
+        ...reordered.codeUnits,
+      ]);
+      expect(set.entries.map((entry) => entry.label), [
+        'Closer',
+        'Encore',
+        'Lead [Am]',
+      ]);
+
+      const external = 'Concert\nEncore\nLead [Am]\nCloser\n';
+      await playlist.writeAsString(external);
+      await expectLater(
+        library.moveSong(set, set.entries.first, 2),
+        throwsA(isA<LibraryException>()),
+      );
+      expect(await playlist.readAsString(), external);
+      expect(set.entries.first.label, 'Closer');
+
+      await library.refresh();
+      expect(set.entries.map((entry) => entry.label), [
+        'Encore',
+        'Lead [Am]',
+        'Closer',
+      ]);
+      await library.moveSong(set, set.entries[1], 0);
+      expect(
+        await playlist.readAsString(),
+        'Concert\nLead [Am]\nEncore\nCloser\n',
+      );
+
+      final copy = library.duplicate(set);
+      await library.moveSong(copy, copy.entries.last, 0);
+      final newPlaylist = File('${folder.path}/Concert copy.lst');
+      expect(
+        await newPlaylist.readAsString(),
+        'Concert copy\nCloser\nLead [Am]\nEncore\n',
+      );
+      expect(
+        await playlist.readAsString(),
+        'Concert\nLead [Am]\nEncore\nCloser\n',
+      );
+      await library.refresh();
+      expect(library.sets, hasLength(2));
+    },
+  );
+
+  test('saves reordered pCloud lists as local playlist files', () async {
+    final folder = await Directory.systemTemp.createTemp(
+      'chordprosetlists-cloud-order-',
+    );
+    addTearDown(() => folder.delete(recursive: true));
+    final storage = SetlistStorage(folder);
+    const downloaded = 'Remote set\nOpener\nFinale\n';
+    await storage.write(
+      'source',
+      const SongSource('cloud', '/SongBook', {
+        'Remote set.lst': SourceFile(downloaded),
+      }, account: 'test').toJson(),
+    );
+
+    final library = Library(storage: storage);
+    await library.initialize();
+    final set = library.sets.single;
+    await library.moveSong(set, set.entries.last, 0);
+    expect(
+      await File('${folder.path}/playlists/Remote set.lst').readAsString(),
+      'Remote set\nFinale\nOpener\n',
+    );
+    expect(library.source.files['Remote set.lst']!.text, downloaded);
+  });
+
+  testWidgets('double-tapping a song number moves it to the entered position', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final entries = [
+      for (final name in ['Opener', 'Middle', 'Finale']) SetSong(name, name),
+    ];
+    final library = _PreviewLibrary([]);
+    final set = Setlist('test', 'Rehearsal', entries);
+    library.sets.add(set);
+    await tester.pumpWidget(ChordProSetlistsApp(library: library));
+    await tester.tap(find.text('Setlists'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Rehearsal'));
+    await tester.pumpAndSettle();
+
+    final number = find.byTooltip('Double-tap to move song').first;
+    await tester.tap(number);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tap(number);
+    await tester.pumpAndSettle();
+    expect(find.text('Move song'), findsOneWidget);
+    final field = find.byType(TextField);
+    await tester.enterText(field, '4');
+    await tester.tap(find.text('Move'));
+    await tester.pumpAndSettle();
+    expect(find.text('Enter a number from 1 to 3.'), findsOneWidget);
+
+    await tester.enterText(field, '3');
+    await tester.tap(find.text('Move'));
+    await tester.pumpAndSettle();
+    expect(set.entries.map((entry) => entry.label), [
+      'Middle',
+      'Finale',
+      'Opener',
+    ]);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('frames each chorus without printing its generic heading', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(400, 650);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final song = Song.parse('refrain.pro', """
+[C]First verse
+{soc:Chorus}
+[C]Sing it again
+{inline:[G] [C]}
+{eoc}
+{chorus}
+[C]Last verse
+""");
+    expect(song.lines.where((line) => line.chorus).map((line) => line.text), [
+      '[C]Sing it again',
+      '[G] [C]',
+      '[C]Sing it again',
+      '[G] [C]',
+    ]);
+
+    for (final brightness in Brightness.values) {
+      final rows = await _fitRows(tester, song, brightness: brightness);
+      expect(
+        rows.map(
+          (row) => row.properties.label?.replaceAll(RegExp(r'\s+'), ' '),
+        ),
+        [
+          'C First verse',
+          'C Sing it again',
+          'G C',
+          'C Sing it again',
+          'G C',
+          'C Last verse',
+        ],
+      );
+      final frame = AppPalette.forBrightness(brightness).chorusFrame;
+      expect(_sheetPaint(), paintsExactlyCountTimes(#drawRRect, 4));
+      expect(
+        _sheetPaint(),
+        paints
+          ..rrect(
+            color: frame.withValues(alpha: .10),
+            style: PaintingStyle.fill,
+          )
+          ..rrect(color: frame, style: PaintingStyle.stroke),
+      );
+    }
+  });
+
+  testWidgets('keeps a short chord intro with lyrics in fit mode', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 650);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final song = Song.parse(
+      'intro.pro',
+      [
+        '[A][G][D][A][G][D]',
+        '',
+        for (var index = 1; index <= 24; index++)
+          '[C]Verse line ${index.toString().padLeft(2, '0')} continues',
+      ].join('\n'),
+    );
+    final rows = await _fitRows(tester, song);
+    expect(rows, hasLength(25));
+    expect(rows.first.properties.label, 'A G D A G D');
+    expect(rows[1].rect.left, rows.first.rect.left);
+    expect(rows.map((row) => row.rect.left).toSet(), hasLength(2));
+  });
+
+  testWidgets('switches appearance in the library and song viewer', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(
+      tester.binding.platformDispatcher.clearPlatformBrightnessTestValue,
+    );
+
+    const window = MethodChannel('eu.gantdev.chordprosetlists/window');
+    final fullscreenRequests = <Object?>[];
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(window, (call) async {
+      expect(call.method, 'setFullscreen');
+      fullscreenRequests.add(call.arguments);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(window, null));
+
+    final song = Song.parse('morning.pro', '{title: Morning}\n[C]Daybreak');
+    final library = _PreviewLibrary([song]);
+    await tester.pumpWidget(ChordProSetlistsApp(library: library));
+
+    AppPalette palette() =>
+        tester.element(find.byTooltip('Appearance')).palette;
+    expect(palette(), AppPalette.dark);
+
+    Future<void> selectMode(ThemeMode mode) async {
+      await tester.tap(find.byTooltip('Appearance'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is CheckedPopupMenuItem<ThemeMode> && widget.value == mode,
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await selectMode(ThemeMode.light);
+    expect(palette(), AppPalette.light);
+
+    await tester.tap(find.text('Morning'));
+    await tester.pumpAndSettle();
+    expect(tester.element(find.byType(ChordSheet)).palette, AppPalette.light);
+    expect(find.byType(AppBar), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(fullscreenRequests, Platform.isAndroid ? [true, false] : isEmpty);
+
+    tester.binding.platformDispatcher.platformBrightnessTestValue =
+        Brightness.dark;
+    await selectMode(ThemeMode.system);
+    expect(palette(), AppPalette.dark);
+    tester.binding.platformDispatcher.platformBrightnessTestValue =
+        Brightness.light;
+    await tester.pumpAndSettle();
+    expect(palette(), AppPalette.light);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('wraps chorded lyrics at readable sizes on a narrow phone', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final song = Song.parse(
+      'phone.pro',
+      '[C]Over the hills and [G]into the evening light',
+    );
+    final rows = await _fitRows(tester, song, fit: false);
+    expect(rows.length, greaterThan(1));
+    expect(rows.first.rect.height, closeTo(53, .01));
+    expect(rows.every((row) => row.rect.right <= 320), isTrue);
+    expect(
+      rows
+          .map((row) => row.properties.label)
+          .join(' ')
+          .replaceAll(RegExp(r'\s+'), ' '),
+      'C Over the hills and G into the evening light',
+    );
+  });
+
+  testWidgets(
+    'keeps setlist actions and the song picker usable on a small phone',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1;
+      tester.binding.platformDispatcher.textScaleFactorTestValue = 1.3;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetViewInsets);
+      addTearDown(
+        tester.binding.platformDispatcher.clearTextScaleFactorTestValue,
+      );
+
+      final song = Song.parse(
+        'morning.pro',
+        '{title: Morning Light}\n[C]Daybreak',
+      );
+      final library = _PreviewLibrary([song]);
+      final set = Setlist('phone', '2026-06-05 Summer Concert', []);
+      library.sets.add(set);
+      await tester.pumpWidget(ChordProSetlistsApp(library: library));
+
+      expect(find.byTooltip('Song options'), findsOneWidget);
+      await tester.tap(find.text('Setlists'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byTooltip('Reverse date order').hitTestable(),
+        findsOneWidget,
+      );
+      await tester.tap(find.text(set.name));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add songs'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+
+      tester.view.physicalSize = const Size(640, 320);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 176);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Morning');
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(CheckboxListTile));
+      await tester.pump();
+      await tester.tap(find.text('Add 1'));
+      await tester.pumpAndSettle();
+      expect(set.entries.single.songId, song.id);
+
+      await tester.tap(find.text('Play set'));
+      await tester.pumpAndSettle();
+      final sheet = find.byType(ChordSheet);
+      expect(tester.widget<ChordSheet>(sheet).fit, isFalse);
+      await tester.tap(find.byType(PageView));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Fit whole song'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<ChordSheet>(sheet).fit, isTrue);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'desktop playback keeps Back, title, and key in one windowed overlay',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      const channel = MethodChannel('eu.gantdev.chordprosetlists/window');
+      final windowRequests = <MethodCall>[];
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        windowRequests.add(call);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      final song = Song.parse(
+        'first.pro',
+        '{title: First Light}\n{key: C}\n[C]Daybreak',
+      );
+      final library = _PreviewLibrary([song]);
+      library.sets.add(
+        Setlist('test', 'Desktop gig', [SetSong(song.id, song.title)]),
+      );
+      await tester.pumpWidget(ChordProSetlistsApp(library: library));
+      await tester.tap(find.text('Desktop gig'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Play set'));
+      await tester.pumpAndSettle();
+
+      final overlay = find.byType(NavigationToolbar);
+      expect(overlay, findsOneWidget);
+      expect(find.byType(AppBar), findsNothing);
+      for (final control in [
+        find.byTooltip('Back'),
+        find.text('First Light'),
+        find.text('C'),
+      ]) {
+        expect(
+          tester.getRect(overlay).contains(tester.getCenter(control)),
+          isTrue,
+        );
+      }
+      expect(
+        tester.getTopLeft(find.byType(ChordSheet)).dy,
+        greaterThanOrEqualTo(tester.getRect(overlay).bottom),
+      );
+      expect(windowRequests, isEmpty);
+
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('Playing order'), findsOneWidget);
+      expect(windowRequests, isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.linux}),
+  );
+
+  testWidgets('renders the desktop navigation in debug mode', (tester) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final library = _PreviewLibrary([]);
+    library.sets.add(Setlist('test', 'Soundcheck', []));
+    await tester.pumpWidget(ChordProSetlistsApp(library: library));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('Soundcheck'));
+    await tester.pumpAndSettle();
+    expect(find.text('Playing order'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('swipes through a setlist and saves its song key on a phone', (
@@ -94,15 +632,20 @@ e|---|
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    final song1 = Song.parse(
-      'river.pro',
-      '{t: The River}\n{key: C}\n[C]A quiet river',
+    final workspace = Directory.systemTemp.createTempSync(
+      'chordprosetlists-key-ui-',
     );
-    final song2 = Song.parse(
-      'shore.pro',
-      '{t: The Shore}\n{key: G}\n[G]Along the shore',
-    );
-    final library = _PreviewLibrary([song1, song2]);
+    addTearDown(() => workspace.delete(recursive: true));
+    final folder = Directory('${workspace.path}/songs')..createSync();
+    final data = Directory('${workspace.path}/data')..createSync();
+    File('${folder.path}/river.pro')
+        .writeAsStringSync('{t: The River}\n{key: C}\n[C]A quiet river');
+    final shore = File('${folder.path}/shore.pro')
+      ..writeAsStringSync('{t: The Shore}\n{key: G}\n[G]Along the shore');
+    final library = Library(storage: SetlistStorage(data))..busy = false;
+    await tester.runAsync(() => library.useFolder(folder.path));
+    final song1 = library.byId['river.pro']!;
+    final song2 = library.byId['shore.pro']!;
     final set = Setlist('test', 'Soundcheck', [
       SetSong(song1.id, song1.title),
       SetSong(song2.id, song2.title),
@@ -115,10 +658,33 @@ e|---|
     await tester.pumpAndSettle();
     await tester.tap(find.text('Play set'));
     await tester.pumpAndSettle();
+    expect(find.byType(AppBar), findsNothing);
+    expect(find.text('The River'), findsNothing);
+    final fullSheetSize = tester.getSize(find.byType(ChordSheet));
+
+    await tester.tap(find.byType(PageView));
+    await tester.pumpAndSettle();
     expect(find.text('Song 1 of 2'), findsOneWidget);
-    expect(find.text('The River'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(AppBar),
+        matching: find.text('The River'),
+      ),
+      findsOneWidget,
+    );
+    expect(tester.getSize(find.byType(ChordSheet)), fullSheetSize);
+    await tester.tap(find.byType(PageView));
+    await tester.pumpAndSettle();
+    expect(find.byType(AppBar), findsNothing);
 
     await tester.drag(find.byType(PageView), const Offset(-350, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('Song 2 of 2'), findsNothing);
+    expect(
+      tester.widget<ChordSheet>(find.byType(ChordSheet)).song.title,
+      'The Shore',
+    );
+    await tester.tap(find.byType(PageView));
     await tester.pumpAndSettle();
     expect(find.text('Song 2 of 2'), findsOneWidget);
     expect(find.text('The Shore'), findsOneWidget);
@@ -128,11 +694,278 @@ e|---|
     await tester.tap(find.text('Apply'));
     await tester.pumpAndSettle();
     expect(find.text('Ab'), findsOneWidget);
-    expect(set.entries[1].shift, 1);
+    expect(set.entries[1].shift, 0);
+    expect(
+      shore.readAsStringSync(),
+      '{t: The Shore}\n{key: G}\n[G]Along the shore',
+    );
+
+    await tester.tap(find.byTooltip('Previous song'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Next song'));
+    await tester.pumpAndSettle();
+    expect(find.text('Ab'), findsOneWidget);
+
+    await tester.tap(find.text('Ab'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Save'));
+      for (var attempt = 0; attempt < 100 && library.busy; attempt++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    });
+    await tester.pumpAndSettle();
+    expect(set.entries[0].shift, 0);
+    expect(set.entries[1].shift, 0);
+    expect(
+      shore.readAsStringSync(),
+      '{t: The Shore}\n{key: Ab}\n[Ab]Along the shore',
+    );
+
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Play set'));
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(PageView), const Offset(-350, 0));
+    await tester.pumpAndSettle();
+    final sheet = tester.widget<ChordSheet>(find.byType(ChordSheet));
+    expect(sheet.shift, 0);
+    expect(sheet.song.key, 'Ab');
     expect(tester.takeException(), isNull);
   });
 
+  test(
+    'writes a transposed chart file and clears prior shifts for that song',
+    () async {
+      final workspace = await Directory.systemTemp.createTemp(
+        'chordprosetlists-key-',
+      );
+      addTearDown(() => workspace.delete(recursive: true));
+      final folder = await Directory('${workspace.path}/songs').create();
+      final data = await Directory('${workspace.path}/data').create();
+      final chart = File('${folder.path}/practice.pro');
+      await chart.writeAsString(
+        '{title: Practice}\r\n{key: C}\r\n[C]Start [G/B]here\r\n',
+      );
+      final storage = SetlistStorage(data);
+      final library = Library(storage: storage)..busy = false;
+      await library.useFolder(folder.path);
+      library.changeSongKey('practice.pro', 2);
+      library.sets.addAll([
+        Setlist('a', 'First set', const [
+          SetSong('practice.pro', 'Practice', shift: 2),
+          SetSong('other.pro', 'Other', shift: 3),
+        ]),
+        Setlist('b', 'Second set', const [
+          SetSong('practice.pro', 'Practice', shift: -2),
+        ]),
+      ]);
+
+      final saved = await library.saveTransposedSong('practice.pro', 2);
+      expect(saved.key, 'D');
+      expect(
+        await chart.readAsString(),
+        '{title: Practice}\r\n{key: D}\r\n[D]Start [A/C#]here\r\n',
+      );
+      expect(library.shiftFor(saved.id), 0);
+      expect(library.sets.map((set) => set.entries.first.shift), [0, 0]);
+      expect(library.sets.first.entries.last.shift, 3);
+
+      final reopened = Library(storage: storage);
+      await reopened.initialize();
+      expect(reopened.byId[saved.id]?.key, 'D');
+      expect(reopened.shiftFor(saved.id), 0);
+      expect(reopened.sets.map((set) => set.entries.first.shift), [0, 0]);
+    },
+  );
+
+  test('writes a transposed pCloud chart to an offline ChordPro file', () async {
+    final folder = await Directory.systemTemp.createTemp(
+      'chordprosetlists-cloud-key-',
+    );
+    addTearDown(() => folder.delete(recursive: true));
+    const original = '{title: Practice}\n{key: C}\n[C]Start';
+    final storage = SetlistStorage(folder);
+    await storage.write(
+      'source',
+      const SongSource('cloud', '/SongBook', {
+        'practice.pro': SourceFile(original),
+      }, account: 'api.pcloud.com:42').toJson(),
+    );
+    final library = Library(storage: storage);
+    await library.initialize();
+    await library.saveTransposedSong('practice.pro', 2);
+
+    const edited = '{title: Practice}\n{key: D}\n[D]Start';
+    final copy = File(
+      '${folder.path}/charts/cloud/api.pcloud.com-42/folder-SongBook/songs/practice.pro',
+    );
+    expect(await copy.readAsString(), edited);
+    expect(library.songText('practice.pro'), edited);
+    expect(library.source.files['practice.pro']!.text, original);
+  });
+
+  test(
+    'saves local edits in place and detects a file changed on disk',
+    () async {
+      final workspace = await Directory.systemTemp.createTemp(
+        'chordprosetlists-edit-',
+      );
+      addTearDown(() => workspace.delete(recursive: true));
+      final folder = await Directory('${workspace.path}/songs').create();
+      final data = await Directory('${workspace.path}/data').create();
+      final chart = File('${folder.path}/draft.pro');
+      await chart.writeAsString('{title: Draft}\n[C]First line');
+      final library = Library(storage: SetlistStorage(data))..busy = false;
+      await library.useFolder(folder.path);
+      final before = library.songText('draft.pro')!;
+      final saved = await library.saveSong(
+        id: 'draft.pro',
+        sourceIdentity: library.source.identity,
+        expected: before,
+        updated: '{title: Ready}\n[D]Second line',
+      );
+      expect(saved.title, 'Ready');
+      expect(await chart.readAsString(), '{title: Ready}\n[D]Second line');
+      expect(library.songs.single.title, 'Ready');
+      await chart.writeAsString('{title: External change}');
+      await expectLater(
+        library.saveSong(
+          id: 'draft.pro',
+          sourceIdentity: library.source.identity,
+          expected: library.songText('draft.pro')!,
+          updated: '{title: Another edit}',
+        ),
+        throwsA(isA<LibraryException>()),
+      );
+      expect(await chart.readAsString(), '{title: External change}');
+    },
+  );
+
+  test(
+    'keeps an offline cloud edit across refresh and can restore the download',
+    () async {
+      final data = await Directory.systemTemp.createTemp(
+        'chordprosetlists-cloud-edit-',
+      );
+      addTearDown(() => data.delete(recursive: true));
+      final storage = SetlistStorage(data);
+      Future<void> cache(String title) => storage.write(
+        'source',
+        SongSource('cloud', '/SongBook', {
+          'song.pro': SourceFile('{title: $title}'),
+        }, account: 'test').toJson(),
+      );
+      await cache('Original');
+      final library = Library(storage: storage);
+      await library.initialize();
+      await library.saveSong(
+        id: 'song.pro',
+        sourceIdentity: library.source.identity,
+        expected: '{title: Original}',
+        updated: '{title: My version}',
+      );
+      expect(library.source.files['song.pro']!.text, '{title: Original}');
+      await cache('New download');
+      final reopened = Library(storage: storage);
+      await reopened.initialize();
+      expect(reopened.songs.single.title, 'My version');
+      await reopened.saveSong(
+        id: 'song.pro',
+        sourceIdentity: reopened.source.identity,
+        expected: '{title: My version}',
+        updated: '{title: New download}',
+      );
+      expect(reopened.songs.single.title, 'New download');
+      expect(await storage.read('song-edits'), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'colors ChordPro syntax and previews and saves the edited chart',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      const raw = '{title: Draft}\n# note\n[C]Words';
+      String? saved;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SongEditor(
+            song: Song.parse('draft.pro', raw),
+            source: raw,
+            destination: 'draft.pro',
+            save: (value) async {
+              saved = value;
+              return Song.parse('draft.pro', value);
+            },
+          ),
+        ),
+      );
+      final editable = tester.widget<EditableText>(find.byType(EditableText));
+      final controller = editable.controller as ChordProEditingController;
+      final span = controller.buildTextSpan(
+        context: tester.element(find.byType(EditableText)),
+        withComposing: false,
+      );
+      expect(span.toPlainText(), raw);
+      expect(
+        span.children!
+            .whereType<TextSpan>()
+            .map((span) => span.style?.color)
+            .whereType<Color>()
+            .toSet(),
+        unorderedEquals([
+          AppPalette.light.directive,
+          AppPalette.light.comment,
+          AppPalette.light.accent,
+        ]),
+      );
+      await tester.enterText(
+        find.byType(TextField),
+        '{title: Concert chart}\n[D]Words',
+      );
+      await tester.tap(find.text('Preview'));
+      await tester.pumpAndSettle();
+      expect(find.text('Concert chart'), findsOneWidget);
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(saved, '{title: Concert chart}\n[D]Words');
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   const sampleFolder = String.fromEnvironment('CHORDPROSETLISTS_SAMPLE_FOLDER');
+  testWidgets('balances You Got It and Tequila Sunrise on a desktop display', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1295, 680);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    for (final filename in [
+      'Roy Orbison-You got it.pro',
+      'eagles-tequila_sunrise.pro',
+    ]) {
+      final bytes = File('$sampleFolder/$filename').readAsBytesSync();
+      final song = Song.parse(filename, decodeSong(bytes));
+      final rows = await _fitRows(tester, song);
+      final heights = <double, double>{};
+      for (final row in rows) {
+        heights[row.rect.left] = row.rect.bottom;
+      }
+      expect(heights.length, greaterThan(1), reason: song.title);
+      final ordered = heights.values.toList()..sort();
+      expect(
+        ordered.first / ordered.last,
+        greaterThanOrEqualTo(.599),
+        reason: song.title,
+      );
+      expect(rows[1].rect.left, rows.first.rect.left, reason: song.title);
+    }
+  }, skip: sampleFolder.isEmpty);
   test(
     'indexes the real SongBook without changing source files',
     () async {
@@ -165,11 +998,57 @@ e|---|
   );
 }
 
+Future<List<CustomPainterSemantics>> _fitRows(
+  WidgetTester tester,
+  Song song, {
+  Brightness brightness = Brightness.light,
+  bool fit = true,
+}) async {
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: chordProSetlistsTheme(brightness),
+      home: ChordSheet(
+        song: song,
+        shift: 0,
+        showChords: true,
+        fit: fit,
+        zoom: 1,
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  final sheet = _sheetPaint();
+  final painter = tester.widget<CustomPaint>(sheet).painter!;
+  return painter.semanticsBuilder!(tester.getSize(sheet));
+}
+
+Finder _sheetPaint() => find.descendant(
+  of: find.byType(ChordSheet),
+  matching: find.byWidgetPredicate(
+    (widget) =>
+        widget is CustomPaint && widget.painter?.semanticsBuilder != null,
+  ),
+);
+
 class _PreviewLibrary extends Library {
   _PreviewLibrary(List<Song> preview) {
     songs = preview;
     byId = {for (final song in preview) song.id: song};
     busy = false;
+  }
+
+  @override
+  void setThemeMode(ThemeMode mode) {
+    appearance.value = mode;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> moveSong(Setlist set, SetSong entry, int to) async {
+    final entries = [...set.entries];
+    entries.remove(entry);
+    entries.insert(to, entry);
+    edit(set, entries);
   }
 
   @override

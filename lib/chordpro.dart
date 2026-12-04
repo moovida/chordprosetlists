@@ -1,6 +1,17 @@
 import 'dart:convert';
 
-enum LineKind { lyrics, space, comment, section, fixed, inline }
+enum LineKind {
+  lyrics,
+  space,
+  divider,
+  comment,
+  chorusComment,
+  section,
+  fixed,
+  inline,
+}
+
+enum ChordNotation { original, german }
 
 class SheetLine {
   const SheetLine(this.text, this.kind, {this.chorus = false});
@@ -8,6 +19,10 @@ class SheetLine {
   final String text;
   final LineKind kind;
   final bool chorus;
+
+  bool get isGap => kind == LineKind.space || kind == LineKind.divider;
+
+  bool get isChorusComment => kind == LineKind.chorusComment;
 }
 
 class Song {
@@ -42,11 +57,16 @@ class Song {
       .where((name) => _parseChord(name) != null)
       .firstOrNull;
 
-  String formatChord(String chord, int shift) => transposeChord(
+  String formatChord(
+    String chord,
+    int shift, {
+    ChordNotation notation = ChordNotation.original,
+  }) => transposeChord(
     chord,
     shift,
     flats: key == null ? null : prefersFlats(key, shift, german: germanNotes),
     german: germanNotes,
+    germanDisplay: notation == ChordNotation.german,
   );
 
   String? transposedKey(int shift) {
@@ -133,9 +153,14 @@ class Song {
     return '$bom{key: $targetKey}$newline$updated';
   }
 
-  String? keyLabel(int shift) {
+  String? keyLabel(
+    int shift, {
+    ChordNotation notation = ChordNotation.original,
+  }) {
     final original = key;
-    if (original != null) return formatChord(original, shift);
+    if (original != null) {
+      return formatChord(original, shift, notation: notation);
+    }
     return shift == 0 ? null : '${shift > 0 ? '+' : ''}$shift';
   }
 
@@ -153,11 +178,26 @@ class Song {
     final tags = <String>[];
     var chorus = false;
     var fixed = false;
+    var blankRows = 0;
     final directive = RegExp(r'^\{\s*([^:}\s]+)\s*(?::\s*(.*?))?\s*\}$');
     final lastChorus = <SheetLine>[];
     void addLine(SheetLine line) {
       lines.add(line);
       if (chorus && line.chorus) lastChorus.add(line);
+    }
+
+    void addBlankRows() {
+      if (blankRows == 0) return;
+      final kind = blankRows >= 2 && !fixed ? LineKind.divider : LineKind.space;
+      blankRows = 0;
+      final previous = lines.lastOrNull;
+      if (previous == null) return;
+      if (previous.isGap) {
+        if (previous.kind == LineKind.divider || kind == LineKind.space) return;
+        lines.removeLast();
+        if (identical(lastChorus.lastOrNull, previous)) lastChorus.removeLast();
+      }
+      addLine(SheetLine('', kind, chorus: chorus));
     }
 
     void separateChoruses() {
@@ -176,6 +216,11 @@ class Song {
       source.replaceFirst('\uFEFF', ''),
     )) {
       final trimmed = raw.trim();
+      if (trimmed.isEmpty) {
+        blankRows++;
+        continue;
+      }
+      addBlankRows();
       if (trimmed.startsWith('#')) continue;
       final match = directive.firstMatch(trimmed);
       if (match != null) {
@@ -202,8 +247,11 @@ class Song {
           case 'comment':
           case 'comment_italic':
           case 'comment_box':
-            if (value.isNotEmpty) {
-              addLine(SheetLine(value, LineKind.comment, chorus: chorus));
+            if (value.isNotEmpty && !_genericSection.hasMatch(value)) {
+              final kind = _chorusCue.hasMatch(value)
+                  ? LineKind.chorusComment
+                  : LineKind.comment;
+              addLine(SheetLine(value, kind, chorus: chorus));
             }
           case 'inline':
             addLine(SheetLine(value, LineKind.inline, chorus: chorus));
@@ -216,11 +264,11 @@ class Song {
           case 'eoc':
           case 'end_of_chorus':
             chorus = false;
-            if (lines.lastOrNull?.kind == LineKind.space && lines.last.chorus) {
-              lines.removeLast();
-              lines.add(const SheetLine('', LineKind.space));
+            if (lines.lastOrNull?.isGap == true && lines.last.chorus) {
+              final gap = lines.removeLast();
+              lines.add(SheetLine('', gap.kind));
             }
-            while (lastChorus.lastOrNull?.kind == LineKind.space) {
+            while (lastChorus.lastOrNull?.isGap == true) {
               lastChorus.removeLast();
             }
           case 'chorus':
@@ -235,9 +283,7 @@ class Song {
               );
             } else {
               addChorusLabel(value);
-              lines.addAll(
-                lastChorus.skipWhile((line) => line.kind == LineKind.space),
-              );
+              lines.addAll(lastChorus.skipWhile((line) => line.isGap));
             }
           case 'sot':
           case 'start_of_tab':
@@ -251,14 +297,8 @@ class Song {
           case 'start_of_verse':
           case 'start_of_bridge':
           case 'start_of_part':
-            if (value.isNotEmpty || match[1] == 'start_of_bridge') {
-              addLine(
-                SheetLine(
-                  value.isEmpty ? 'Bridge' : value,
-                  LineKind.section,
-                  chorus: chorus,
-                ),
-              );
+            if (value.isNotEmpty && !_genericSection.hasMatch(value)) {
+              addLine(SheetLine(value, LineKind.section, chorus: chorus));
             }
           case 'new_page':
           case 'np':
@@ -268,21 +308,21 @@ class Song {
         }
         continue;
       }
-      final line = SheetLine(
-        fixed ? raw.replaceAll('\t', '    ') : raw.trimRight(),
-        trimmed.isEmpty
-            ? LineKind.space
-            : fixed
-            ? LineKind.fixed
-            : LineKind.lyrics,
-        chorus: chorus,
-      );
-      if (line.kind != LineKind.space ||
-          lines.isNotEmpty && lines.last.kind != LineKind.space) {
-        addLine(line);
+      if (!fixed) {
+        final label = trimmed.startsWith('[') && trimmed.endsWith(']')
+            ? trimmed.substring(1, trimmed.length - 1).trim()
+            : trimmed;
+        if (_genericSection.hasMatch(label)) continue;
       }
+      addLine(
+        SheetLine(
+          fixed ? raw.replaceAll('\t', '    ') : raw.trimRight(),
+          fixed ? LineKind.fixed : LineKind.lyrics,
+          chorus: chorus,
+        ),
+      );
     }
-    while (lines.isNotEmpty && lines.last.kind == LineKind.space) {
+    while (lines.lastOrNull?.isGap == true) {
       lines.removeLast();
     }
     return Song(
@@ -377,6 +417,11 @@ final _slashParts = RegExp(
 );
 final _bass = RegExp('/($_rootPattern$_accidental)(?=\$|/)');
 final _minorMode = RegExp(r'^m(?!aj)');
+final _chorusCue = RegExp(r'^chorus\b', caseSensitive: false);
+final _genericSection = RegExp(
+  r'^(?:verse|bridge)(?:\s+(?:\d+|[ivxlcdm]+))?\s*:?$',
+  caseSensitive: false,
+);
 final _sourceLine = RegExp(r'[^\r\n]+');
 final _sourceNewline = RegExp(r'\r\n|\n|\r');
 final _sourceDirective = RegExp(r'^\s*\{\s*([^:}\s]+)');
@@ -431,13 +476,17 @@ RegExpMatch? _parseChord(String chord) {
   return slash.isEmpty || _slashParts.hasMatch(slash) ? match : null;
 }
 
+bool isChordSymbol(String value) => _parseChord(value) != null;
+
 String transposeChord(
   String chord,
   int shift, {
   bool? flats,
   bool german = false,
+  bool germanDisplay = false,
 }) {
-  if (shift % 12 == 0) return chord;
+  final unchangedPitch = shift % 12 == 0;
+  if (unchangedPitch && !germanDisplay) return chord;
   final matched = _parseChord(chord);
   if (matched == null) return chord;
   final suffix = matched[2]!;
@@ -445,12 +494,20 @@ String transposeChord(
   final root = matched[1]!;
   final useFlats = flats ?? (root.endsWith('b') || root.endsWith('♭'));
   String transpose(String note) {
+    if (unchangedPitch) {
+      return switch (note) {
+        'Bb' || 'B♭' => 'B',
+        'B' when !german => 'H',
+        _ => note,
+      };
+    }
     final name = _note.firstMatch(note)![1]!;
     final solfege = name.length > 1;
+    final pitch = (pitchOf(note, german: german)! + shift) % 12;
     final rotated = noteName(
-      (pitchOf(note, german: german)! + shift) % 12,
+      pitch,
       flats: useFlats,
-      german: german && !solfege,
+      german: (german || germanDisplay) && !solfege,
     );
     if (!solfege) return rotated;
     final spelling = _solfege[rotated[0]]!;

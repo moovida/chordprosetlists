@@ -12,6 +12,8 @@ dependencies:
   crypto: ^3.0.7
   file_selector: ^1.1.0
   path_provider: ^2.1.5
+  url_launcher: ^6.3.2
+  webview_flutter: ^4.14.1
   wakelock_plus: ^1.5.2
 
 dev_dependencies:
@@ -21,3 +23,5 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/app_icon.png

@@ -25,12 +25,14 @@ class Performance extends StatefulWidget {
     required this.start,
     required this.onSaveKey,
     required this.onEdit,
+    this.notation = ChordNotation.original,
   });
 
   final List<PerformanceItem> items;
   final int start;
   final Future<Song> Function(String songId, int shift) onSaveKey;
   final Future<Song?> Function(Song song) onEdit;
+  final ChordNotation notation;
 
   @override
   State<Performance> createState() => _PerformanceState();
@@ -227,6 +229,7 @@ class _PerformanceState extends State<Performance> {
       child: ChordSheet(
         key: ValueKey(song.id),
         song: song,
+        notation: widget.notation,
         shift: item.shift,
         showChords: _chords,
         fit: _fit,
@@ -240,7 +243,8 @@ class _PerformanceState extends State<Performance> {
     final details = [
       if (song != null && song.artist.isNotEmpty) song.artist,
       if (song?.capo case final capo?) 'Capo $capo',
-      if (item.writtenKey case final key?) 'Setlist key $key',
+      if (item.writtenKey case final key?)
+        'Setlist key ${song?.formatChord(key, 0, notation: widget.notation) ?? key}',
     ];
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -285,7 +289,9 @@ class _PerformanceState extends State<Performance> {
       if (song != null) ...[
         TextButton(
           onPressed: () => _transpose(item),
-          child: Text(song.keyLabel(item.shift) ?? 'Key'),
+          child: Text(
+            song.keyLabel(item.shift, notation: widget.notation) ?? 'Key',
+          ),
         ),
         IconButton(
           tooltip: 'Edit song',
@@ -439,6 +445,7 @@ class _PerformanceState extends State<Performance> {
       builder: (_) => _KeyDialog(
         song: song,
         original: item.shift,
+        notation: widget.notation,
         writtenKey: item.writtenKey,
         onSave: (shift) => widget.onSaveKey(song.id, shift),
       ),
@@ -464,12 +471,14 @@ class _KeyDialog extends StatefulWidget {
     required this.song,
     required this.original,
     required this.onSave,
+    required this.notation,
     this.writtenKey,
   });
   final Song song;
   final int original;
   final String? writtenKey;
   final Future<Song> Function(int shift) onSave;
+  final ChordNotation notation;
 
   @override
   State<_KeyDialog> createState() => _KeyDialogState();
@@ -512,7 +521,7 @@ class _KeyDialogState extends State<_KeyDialog> {
     final formatted = _shift >= 0 ? '+$_shift' : _shift.toString();
     final current = reference == null
         ? '$formatted semitones'
-        : widget.song.formatChord(reference, _shift);
+        : widget.song.formatChord(reference, _shift, notation: widget.notation);
     return PopScope<({int shift, Song? saved})>(
       canPop: !_saving,
       child: AlertDialog(
@@ -556,14 +565,15 @@ class _KeyDialogState extends State<_KeyDialog> {
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 10),
                 child: Text(
-                  '${key == null ? 'First chord' : 'Original key'} $reference  ·  $formatted semitones',
+                  '${key == null ? 'First chord' : 'Original key'} '
+                  '${widget.song.formatChord(reference, 0, notation: widget.notation)}  ·  $formatted semitones',
                   textAlign: TextAlign.center,
                   style: TextStyle(color: context.palette.muted),
                 ),
               ),
             if (widget.writtenKey case final written?)
               Text(
-                'Setlist key $written',
+                'Setlist key ${widget.song.formatChord(written, 0, notation: widget.notation)}',
                 textAlign: TextAlign.center,
                 style: TextStyle(color: context.palette.muted),
               ),
@@ -580,7 +590,9 @@ class _KeyDialogState extends State<_KeyDialog> {
                           noteName(
                             pitch,
                             flats: {1, 3, 6, 8, 10}.contains(pitch),
-                            german: widget.song.germanNotes,
+                            german:
+                                widget.song.germanNotes ||
+                                widget.notation == ChordNotation.german,
                           ),
                         ),
                         selected: (known + _shift) % 12 == pitch,

@@ -14,6 +14,8 @@ class SongEditor extends StatefulWidget {
     required this.save,
     required this.destination,
     this.downloaded,
+    this.notation = ChordNotation.original,
+    this.isImport = false,
   });
 
   final Song song;
@@ -21,6 +23,8 @@ class SongEditor extends StatefulWidget {
   final Future<Song> Function(String) save;
   final String destination;
   final String? downloaded;
+  final ChordNotation notation;
+  final bool isImport;
 
   @override
   State<SongEditor> createState() => _SongEditorState();
@@ -37,7 +41,7 @@ class _SongEditorState extends State<SongEditor> {
   bool _saving = false;
   String? _error;
 
-  bool get _dirty => _controller.text != _original;
+  bool get _dirty => widget.isImport || _controller.text != _original;
 
   @override
   void dispose() {
@@ -143,7 +147,7 @@ class _SongEditorState extends State<SongEditor> {
           appBar: AppBar(
             leading: BackButton(onPressed: _saving ? null : _leave),
             title: Text(
-              'Edit ${widget.song.title}',
+              '${widget.isImport ? 'Import' : 'Edit'} ${widget.song.title}',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
@@ -342,6 +346,7 @@ class _SongEditorState extends State<SongEditor> {
             Expanded(
               child: ChordSheet(
                 song: song,
+                notation: widget.notation,
                 shift: 0,
                 showChords: true,
                 fit: false,

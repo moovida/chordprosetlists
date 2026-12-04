@@ -53,16 +53,22 @@ Saving a chart or a transposition uploads the revised ChordPro file. Creating, e
 
 Open **Appearance** in the top bar and choose **Light**, **Dark**, or **System**. The app saves your choice on the device. **System** follows the device’s appearance setting.
 
+Under **Chord notation**, choose **B/H (German)** to display B♭ as B and B natural as H. **As written** uses the chart’s notation. The display choice also applies to slash bass notes and key labels. Saving a transposition uses the chart’s notation.
+
 ## Playing
 
 - Use the library search or add several songs at once from a setlist. Drag the handles or double-tap a song number and enter its new position. The setlist menu has rename, duplicate, and delete.
 - Setlists sort by dates in their names, such as `2026-06-05 Festa Tom` or `2025_10_10 Rehearsal`. Tap **Newest first** or **Oldest first** to reverse the date order. Undated setlists appear alphabetically below the dated ones.
 - Open a song directly or select **Play set**. On desktop, the title and controls share a compact overlay in the normal app window. Use **Back** to return to the library or setlist. On mobile, playback opens fullscreen. Tap the sheet to show or hide the controls.
-- Swipe left or right or use the keyboard arrow keys to change songs. With the controls visible, you can also use the on-screen arrows or tap the song counter to jump to another song.
+- Swipe left or right or use the keyboard arrow keys to change songs. Playback from the library follows the current search and sort order. With the controls visible, you can also use the on-screen arrows or tap the song counter to jump to another song.
 - On phones, songs open in scroll mode with lyrics wrapped to the screen width. **Fit whole song** is available in the song controls. In scroll mode you can adjust text size with the size buttons, and the piano button toggles chords.
 - Tap the key to transpose. When a chart omits its key, the dialog uses the first chord as a transposition reference. **Apply** changes the key for the current playback session. Select **Save** to transpose the chords and write the new key into the ChordPro file. Every setlist then uses the updated chart. Downloaded pCloud charts are saved as separate offline ChordPro files.
 
 ## Editing charts
+
+Use **Import song** next to the library search to look up a title and artist. On Android and iPad, open a result in the embedded browser and tap **Review chart** to extract and convert the visible chart. On Linux, search opens in the default browser. You can paste ChordPro or a chart with chords above the lyrics on any device. Review the converted chart in the editor and save it as a new file in your local or Dropbox library.
+
+The importer removes tablature and common page controls. It writes the song name as the ChordPro title and the artist as the subtitle, using metadata from the pasted chart when you leave a field blank.
 
 Choose **Edit song** in the song menu or use the pencil button on the player. The source editor highlights chords, directives, and comments. Use **Preview** on a phone to see the rendered chart. Wider screens show both panes. Save with the button or use Ctrl+S or Command+S.
 

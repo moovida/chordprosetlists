@@ -45,6 +45,24 @@ e|---|
       final german = Song.parse('german.pro', '{key: Hm}\n[Hm]Hallo [B/F]');
       expect(german.keyLabel(-1), 'Bm');
       expect(german.formatChord('B/F', 1), 'H/Gb');
+      expect(
+        song.formatChord('Bbmaj7/B', 0, notation: ChordNotation.german),
+        'Bmaj7/H',
+      );
+      expect(
+        song.formatChord('A/B♭', 0, notation: ChordNotation.german),
+        'A/B',
+      );
+      expect(song.formatChord('Bb', 1, notation: ChordNotation.german), 'H');
+      expect(
+        german.formatChord('B/H', 0, notation: ChordNotation.german),
+        'B/H',
+      );
+      expect(song.keyLabel(0, notation: ChordNotation.german), 'B');
+      expect(
+        song.transposeSource('{key: Bb}\n[Bb]Light', 1),
+        '{key: B}\n[B]Light',
+      );
     },
   );
 
@@ -149,6 +167,7 @@ e|---|
     await library.edit(copy, [copy.entries.first.transpose(3)]);
     await library.delete(original);
     library.setThemeMode(ThemeMode.light);
+    library.setChordNotation(ChordNotation.german);
     await library.reverseSetlistOrder();
     library.changeSongKey('song.pro', -2);
     // Disk writes run in order, even when several setlist edits occur together.
@@ -168,6 +187,7 @@ e|---|
     expect(reopened.sets.single.entries.single.shift, 3);
     expect(reopened.shiftFor('song.pro'), -2);
     expect(reopened.appearance.value, ThemeMode.light);
+    expect(reopened.chordNotation, ChordNotation.german);
     expect(reopened.newestSetlistsFirst, isFalse);
   });
 
@@ -348,14 +368,7 @@ e|---|
         rows.map(
           (row) => row.properties.label?.replaceAll(RegExp(r'\s+'), ' '),
         ),
-        [
-          'C First verse',
-          'C Sing it again',
-          'G C',
-          'C Sing it again',
-          'G C',
-          'C Last verse',
-        ],
+        ['C First verse', 'C Sing it again', 'C Sing it again', 'C Last verse'],
       );
       final frame = AppPalette.forBrightness(brightness).chorusFrame;
       expect(_sheetPaint(), paintsExactlyCountTimes(#drawRRect, 4));
@@ -369,6 +382,87 @@ e|---|
           ..rrect(color: frame, style: PaintingStyle.stroke),
       );
     }
+  });
+
+  testWidgets('hides inline directives and generic verse and bridge headings', (
+    tester,
+  ) async {
+    final song = Song.parse('headings.pro', '''
+{start_of_verse:Verse 1}
+{inline:[D] [G]}
+[C]First line
+{comment: Bridge}
+[Verse II]
+Bridge:
+{start_of_bridge}
+{start_of_bridge:Middle eight}
+[Am]Last line
+[A] [E]
+''');
+    final rows = await _fitRows(tester, song, fit: false);
+    expect(rows.map((row) => row.properties.label), [
+      'C First line',
+      'Middle eight',
+      'Am Last line',
+      'A   E',
+    ]);
+  });
+
+  testWidgets('draws one verse divider for a run of blank rows', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(400, 650);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final song = Song.parse(
+      'verses.pro',
+      '\n\n[C]First verse\n\n[C]Second verse\n\n \n\n[C]Third verse\n\n\n',
+    );
+    expect(song.lines.map((line) => line.kind), [
+      LineKind.lyrics,
+      LineKind.space,
+      LineKind.lyrics,
+      LineKind.divider,
+      LineKind.lyrics,
+    ]);
+
+    for (final fit in [true, false]) {
+      final rows = await _fitRows(tester, song, fit: fit);
+      expect(rows, hasLength(3));
+      expect(
+        rows[2].rect.top - rows[1].rect.bottom,
+        greaterThan(rows[1].rect.top - rows[0].rect.bottom),
+      );
+      expect(_sheetPaint(), paintsExactlyCountTimes(#drawLine, 1));
+    }
+  });
+
+  testWidgets('gives explicit chorus comments more space than ordinary notes', (
+    tester,
+  ) async {
+    final song = Song.parse(
+      'cues.pro',
+      '{c:Intro}\n[C]First verse\n{comment:Chorus 2}\n[G]Sing along',
+    );
+    expect(
+      song.lines.where((line) => line.isChorusComment).single.text,
+      'Chorus 2',
+    );
+
+    final rows = await _fitRows(tester, song, fit: false);
+    expect(rows[0].properties.label, 'Intro');
+    expect(rows[2].properties.label, 'Chorus 2');
+    expect(rows[2].rect.height, greaterThan(rows[0].rect.height));
+    expect(_sheetPaint(), paintsExactlyCountTimes(#drawRRect, 2));
+    final frame = AppPalette.light.chorusFrame;
+    expect(
+      _sheetPaint(),
+      paints
+        ..rrect(color: frame.withValues(alpha: .10), style: PaintingStyle.fill)
+        ..rrect(color: frame, style: PaintingStyle.stroke),
+    );
   });
 
   testWidgets('keeps a short chord intro with lyrics in fit mode', (
@@ -393,6 +487,7 @@ e|---|
     expect(rows.first.properties.label, 'A G D A G D');
     expect(rows[1].rect.left, rows.first.rect.left);
     expect(rows.map((row) => row.rect.left).toSet(), hasLength(2));
+    expect(_sheetPaint(), paintsExactlyCountTimes(#drawLine, 1));
   });
 
   testWidgets('switches appearance in the library and song viewer', (
@@ -417,7 +512,10 @@ e|---|
     });
     addTearDown(() => messenger.setMockMethodCallHandler(window, null));
 
-    final song = Song.parse('morning.pro', '{title: Morning}\n[C]Daybreak');
+    final song = Song.parse(
+      'morning.pro',
+      '{title: Morning}\n{key: Bb}\n[Bb/B]Daybreak',
+    );
     final library = _PreviewLibrary([song]);
     await tester.pumpWidget(ChordProSetlistsApp(library: library));
 
@@ -425,24 +523,29 @@ e|---|
         tester.element(find.byTooltip('Appearance')).palette;
     expect(palette(), AppPalette.dark);
 
-    Future<void> selectMode(ThemeMode mode) async {
+    Future<void> selectAppearance(Object choice) async {
       await tester.tap(find.byTooltip('Appearance'));
       await tester.pumpAndSettle();
       await tester.tap(
         find.byWidgetPredicate(
           (widget) =>
-              widget is CheckedPopupMenuItem<ThemeMode> && widget.value == mode,
+              widget is CheckedPopupMenuItem<Object> && widget.value == choice,
         ),
       );
       await tester.pumpAndSettle();
     }
 
-    await selectMode(ThemeMode.light);
+    await selectAppearance(ThemeMode.light);
     expect(palette(), AppPalette.light);
 
+    await selectAppearance(ChordNotation.german);
     await tester.tap(find.text('Morning'));
     await tester.pumpAndSettle();
     expect(tester.element(find.byType(ChordSheet)).palette, AppPalette.light);
+    final sheet = _sheetPaint();
+    final painter = tester.widget<CustomPaint>(sheet).painter!;
+    final rows = painter.semanticsBuilder!(tester.getSize(sheet));
+    expect(rows.single.properties.label, 'B/H Daybreak');
     expect(find.byType(AppBar), findsNothing);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
@@ -450,7 +553,7 @@ e|---|
 
     tester.binding.platformDispatcher.platformBrightnessTestValue =
         Brightness.dark;
-    await selectMode(ThemeMode.system);
+    await selectAppearance(ThemeMode.system);
     expect(palette(), AppPalette.dark);
     tester.binding.platformDispatcher.platformBrightnessTestValue =
         Brightness.light;
@@ -623,6 +726,54 @@ e|---|
     await tester.pumpAndSettle();
     expect(find.text('Playing order'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('navigates the filtered library in its displayed sort order', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final library = _PreviewLibrary([
+      Song.parse(
+        'alpha.pro',
+        '{title: Alpha Live}\n{artist: Middle}\n[C]Lyrics',
+      ),
+      Song.parse('beta.pro', '{title: Beta}\n{artist: Various}\n[C]Lyrics'),
+      Song.parse('delta.pro', '{title: Delta Live}\n{artist: Zeta}\n[C]Lyrics'),
+      Song.parse(
+        'gamma.pro',
+        '{title: Gamma Live}\n{artist: Ahead}\n[C]Lyrics',
+      ),
+    ]);
+    await tester.pumpWidget(ChordProSetlistsApp(library: library));
+    await tester.enterText(find.byType(TextField), 'Live');
+    await tester.tap(find.byTooltip('Sort songs'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sort by artist'));
+    await tester.pumpAndSettle();
+
+    String current() =>
+        tester.widget<ChordSheet>(find.byType(ChordSheet)).song.title;
+    await tester.tap(find.text('Alpha Live'));
+    await tester.pumpAndSettle();
+    expect(current(), 'Alpha Live');
+
+    await tester.drag(find.byType(PageView), const Offset(-350, 0));
+    await tester.pumpAndSettle();
+    expect(current(), 'Delta Live');
+
+    await tester.drag(find.byType(PageView), const Offset(350, 0));
+    await tester.pumpAndSettle();
+    expect(current(), 'Alpha Live');
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pumpAndSettle();
+    expect(current(), 'Gamma Live');
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pumpAndSettle();
+    expect(current(), 'Gamma Live');
   });
 
   testWidgets('swipes through a setlist and saves its song key on a phone', (
@@ -1040,6 +1191,12 @@ class _PreviewLibrary extends Library {
   @override
   void setThemeMode(ThemeMode mode) {
     appearance.value = mode;
+    notifyListeners();
+  }
+
+  @override
+  void setChordNotation(ChordNotation notation) {
+    chordNotation = notation;
     notifyListeners();
   }
 

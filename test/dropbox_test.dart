@@ -78,6 +78,11 @@ void main() {
       );
       expect(dropbox.files['New set.lst']!.text, 'New set\nTwo.pro\n');
       await phone.delete(set);
+      final imported = await phone.importSong(
+        sourceIdentity: phone.source.identity,
+        text: '{title: Imported}\n[A]New chart',
+      );
+      expect(dropbox.files[imported.id]!.text, contains('[A]New chart'));
       await tablet.refresh();
       expect(tablet.orderedSetlists.map((set) => set.name), [
         'Concert copy',
@@ -88,6 +93,7 @@ void main() {
         [chart, 'Two.pro'],
       );
       expect(tablet.songText(chart), contains('[D]Edited lyrics'));
+      expect(tablet.songText(imported.id), contains('[A]New chart'));
 
       await tablet.reverseSetlistOrder();
       final reopened = Library(storage: tablet.storage, dropbox: dropbox);

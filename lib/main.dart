@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'chordpro.dart';
 import 'dropbox.dart';
 import 'editor.dart';
+import 'import_song.dart';
 import 'library.dart';
 import 'performance.dart';
 import 'theme.dart';
@@ -123,6 +124,8 @@ class _WorkspaceState extends State<_Workspace> {
                         onSource: _showSources,
                         appearance: _library.appearance.value,
                         onAppearance: _library.setThemeMode,
+                        notation: _library.chordNotation,
+                        onNotation: _library.setChordNotation,
                       ),
                       if (_library.busy)
                         const LinearProgressIndicator(minHeight: 2),
@@ -241,6 +244,11 @@ class _WorkspaceState extends State<_Workspace> {
                   ),
                 ),
                 const SizedBox(width: 8),
+                IconButton(
+                  tooltip: 'Import song',
+                  onPressed: _library.busy ? null : _importSong,
+                  icon: const Icon(Icons.file_download_outlined),
+                ),
                 PopupMenuButton<String>(
                   tooltip: 'Sort songs',
                   initialValue: _sort,
@@ -303,8 +311,11 @@ class _WorkspaceState extends State<_Workspace> {
                       key: ValueKey(song.id),
                       title: song.title,
                       artist: song.artist,
-                      musicalKey: song.keyLabel(_library.shiftFor(song.id)),
-                      onOpen: () => _playSong(song),
+                      musicalKey: song.keyLabel(
+                        _library.shiftFor(song.id),
+                        notation: _library.chordNotation,
+                      ),
+                      onOpen: () => _playLibrary(songs, index),
                       trailing: _librarySongActions(song),
                     );
                   },
@@ -493,11 +504,15 @@ class _WorkspaceState extends State<_Workspace> {
                 ? 'Song file unavailable'
                 : [
                     if (song.artist.isNotEmpty) song.artist,
-                    if (entry.writtenKey case final key?) 'Setlist key $key',
+                    if (entry.writtenKey case final key?)
+                      'Setlist key ${song.formatChord(key, 0, notation: _library.chordNotation)}',
                   ].join('  ·  '),
             number: index + 1,
             onNumberDoubleTap: () => _askPosition(set, entry),
-            musicalKey: song?.keyLabel(entry.shift),
+            musicalKey: song?.keyLabel(
+              entry.shift,
+              notation: _library.chordNotation,
+            ),
             onOpen: () => _playSet(set, index),
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
@@ -751,6 +766,45 @@ class _WorkspaceState extends State<_Workspace> {
     });
   }
 
+  Future<void> _importSong() async {
+    if (!_library.canImportSongs) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Choose a local or Dropbox library to import songs.'),
+        ),
+      );
+      await _showSources();
+      return;
+    }
+    final source = _library.source;
+    final draft = await showDialog<String>(
+      context: context,
+      builder: (_) => ImportSongDialog(initialTitle: _query),
+    );
+    if (draft == null || !mounted) return;
+    final song = await Navigator.push<Song>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => SongEditor(
+          song: Song.parse('Imported song.pro', draft),
+          source: draft,
+          isImport: true,
+          notation: _library.chordNotation,
+          destination: source.isDropbox
+              ? 'New file in Dropbox'
+              : 'New file in ${source.label}',
+          save: (text) =>
+              _library.importSong(sourceIdentity: source.identity, text: text),
+        ),
+      ),
+    );
+    if (song == null || !mounted) return;
+    _search.clear();
+    setState(() => _query = '');
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text('Imported ${song.title}')));
+  }
+
   Future<Song?> _editSong(Song song) async {
     final raw = _library.songText(song.id);
     if (raw == null || _library.busy) return null;
@@ -760,6 +814,7 @@ class _WorkspaceState extends State<_Workspace> {
       MaterialPageRoute(
         builder: (_) => SongEditor(
           song: song,
+          notation: _library.chordNotation,
           source: raw,
           destination: switch (source.kind) {
             'local' => song.id,
@@ -780,18 +835,20 @@ class _WorkspaceState extends State<_Workspace> {
     );
   }
 
-  void _playSong(Song song) => Navigator.push(
+  void _playLibrary(List<Song> songs, int start) => Navigator.push(
     context,
     MaterialPageRoute<void>(
       builder: (_) => Performance(
         items: [
-          PerformanceItem(
-            _library.byId[song.id] ?? song,
-            song.title,
-            _library.shiftFor(song.id),
-          ),
+          for (final song in songs)
+            PerformanceItem(
+              _library.byId[song.id] ?? song,
+              song.title,
+              _library.shiftFor(song.id),
+            ),
         ],
-        start: 0,
+        start: start,
+        notation: _library.chordNotation,
         onEdit: _editSong,
         onSaveKey: _library.saveTransposedSong,
       ),
@@ -812,6 +869,7 @@ class _WorkspaceState extends State<_Workspace> {
             ),
         ],
         start: start,
+        notation: _library.chordNotation,
         onEdit: _editSong,
         onSaveKey: _library.saveTransposedSong,
       ),
@@ -982,6 +1040,8 @@ class _TopBar extends StatelessWidget {
     required this.onSource,
     required this.appearance,
     required this.onAppearance,
+    required this.notation,
+    required this.onNotation,
   });
 
   final bool wide;
@@ -992,6 +1052,8 @@ class _TopBar extends StatelessWidget {
   final VoidCallback onSource;
   final ThemeMode appearance;
   final ValueChanged<ThemeMode> onAppearance;
+  final ChordNotation notation;
+  final ValueChanged<ChordNotation> onNotation;
 
   @override
   Widget build(BuildContext context) => Container(
@@ -1046,7 +1108,7 @@ class _TopBar extends StatelessWidget {
                   : Icons.cloud_outlined,
             ),
           ),
-        PopupMenuButton<ThemeMode>(
+        PopupMenuButton<Object>(
           tooltip: 'Appearance',
           enabled: !busy,
           icon: Icon(switch (appearance) {
@@ -1054,7 +1116,14 @@ class _TopBar extends StatelessWidget {
             ThemeMode.dark => Icons.dark_mode_outlined,
             ThemeMode.system => Icons.brightness_auto_outlined,
           }),
-          onSelected: onAppearance,
+          onSelected: (choice) {
+            switch (choice) {
+              case ThemeMode mode:
+                onAppearance(mode);
+              case ChordNotation notation:
+                onNotation(notation);
+            }
+          },
           itemBuilder: (_) => [
             CheckedPopupMenuItem(
               value: ThemeMode.light,
@@ -1071,6 +1140,18 @@ class _TopBar extends StatelessWidget {
               checked: appearance == ThemeMode.system,
               child: const Text('System'),
             ),
+            const PopupMenuDivider(),
+            const PopupMenuItem(enabled: false, child: Text('Chord notation')),
+            CheckedPopupMenuItem(
+              value: ChordNotation.original,
+              checked: notation == ChordNotation.original,
+              child: const Text('As written'),
+            ),
+            CheckedPopupMenuItem(
+              value: ChordNotation.german,
+              checked: notation == ChordNotation.german,
+              child: const Text('B/H (German)'),
+            ),
           ],
         ),
       ],
@@ -1083,18 +1164,11 @@ class _BrandMark extends StatelessWidget {
   final double size;
 
   @override
-  Widget build(BuildContext context) => Container(
+  Widget build(BuildContext context) => Image.asset(
+    'assets/app_icon.png',
     width: size,
     height: size,
-    decoration: BoxDecoration(
-      color: context.palette.accent,
-      borderRadius: BorderRadius.circular(10),
-    ),
-    child: Icon(
-      Icons.graphic_eq_rounded,
-      color: context.palette.onAccent,
-      size: size * .63,
-    ),
+    excludeFromSemantics: true,
   );
 }
 

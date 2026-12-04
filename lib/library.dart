@@ -217,6 +217,7 @@ class Library extends ChangeNotifier {
   final PCloud cloud = PCloud();
   final Dropbox dropbox;
   final appearance = ValueNotifier(ThemeMode.dark);
+  ChordNotation chordNotation = ChordNotation.original;
   SongSource source = _demo;
   List<Song> songs = [];
   Map<String, Song> byId = {};
@@ -248,6 +249,9 @@ class Library extends ChangeNotifier {
         songShifts.addAll((prefs['shifts'] as Map? ?? {}).cast<String, int>());
         appearance.value =
             ThemeMode.values.asNameMap()[prefs['themeMode']] ?? ThemeMode.dark;
+        chordNotation =
+            ChordNotation.values.asNameMap()[prefs['chordNotation']] ??
+            ChordNotation.original;
       }
       final edits = await storage.read('song-edits');
       if (edits != null) _songEdits.addAll(edits.cast<String, String>());
@@ -282,6 +286,12 @@ class Library extends ChangeNotifier {
   void setThemeMode(ThemeMode mode) {
     if (appearance.value == mode) return;
     appearance.value = mode;
+    _save();
+  }
+
+  void setChordNotation(ChordNotation notation) {
+    if (chordNotation == notation) return;
+    chordNotation = notation;
     _save();
   }
 
@@ -382,6 +392,58 @@ class Library extends ChangeNotifier {
     return _songEdits[_songKey(id)] ?? original;
   }
 
+  bool get canImportSongs => source.kind == 'local' || source.isDropbox;
+
+  Future<Song> importSong({
+    required String sourceIdentity,
+    required String text,
+  }) async {
+    if (busy) {
+      throw const LibraryException('The library is busy. Try again shortly.');
+    }
+    if (!canImportSongs || source.identity != sourceIdentity) {
+      throw const LibraryException(
+        'Choose a local or Dropbox library before saving this chart.',
+      );
+    }
+    if (text.trim().isEmpty) {
+      throw const LibraryException('Enter the chart text before saving.');
+    }
+    final chart = Song.parse('Imported song.pro', text);
+    final name = [
+      chart.title,
+      if (chart.artist.isNotEmpty) chart.artist,
+    ].join(' - ');
+    busy = true;
+    issue = null;
+    notifyListeners();
+    try {
+      final basename = _fileBasename(name, fallback: 'Imported song');
+      final known = source.files.keys.map((path) => path.toLowerCase()).toSet();
+      var id = '$basename.pro';
+      var suffix = 2;
+      while (known.contains(id.toLowerCase()) ||
+          !source.isDropbox &&
+              await FileSystemEntity.type(
+                    '${source.path}${Platform.pathSeparator}$id',
+                    followLinks: false,
+                  ) !=
+                  FileSystemEntityType.notFound) {
+        id = '$basename ${suffix++}.pro';
+      }
+      final saved = source.isDropbox
+          ? await dropbox.upload(source, id, text)
+          : await _writeLocalFile(source.path, id, null, text);
+      await _updateCachedFile(id, saved);
+      _index();
+      _importLists();
+      return byId[id]!;
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
   Future<Song> saveTransposedSong(String id, int shift) async {
     final song = byId[id];
     final current = songText(id);
@@ -431,15 +493,10 @@ class Library extends ChangeNotifier {
     try {
       if (source.kind == 'local') {
         final saved = await _writeLocalFile(source.path, id, original, updated);
-        source = SongSource('local', source.path, {...source.files, id: saved});
-        try {
-          await storage.write('source', source.toJson());
-        } on FileSystemException {
-          issue = 'The song file was saved. The offline cache could not be updated.';
-        }
+        await _updateCachedFile(id, saved);
       } else if (source.isDropbox) {
         final saved = await dropbox.upload(source, id, updated);
-        await _updateDropboxCache(id, saved);
+        await _updateCachedFile(id, saved);
       } else {
         await storage.writeOfflineChart(
           source,
@@ -564,7 +621,7 @@ class Library extends ChangeNotifier {
       await _changeDropboxPlaylist(set, () async {
         final path = set._file!.path;
         await dropbox.delete(source, path);
-        await _updateDropboxCache(path, null);
+        await _updateCachedFile(path, null);
       });
     }
     sets.remove(set);
@@ -635,12 +692,12 @@ class Library extends ChangeNotifier {
         : document.withOrder(labels, title: name);
     if (file?.text == text) return;
     final saved = await dropbox.upload(source, path, text);
-    await _updateDropboxCache(path, saved);
+    await _updateCachedFile(path, saved);
     set._file = _PlaylistFile(source.identity, path, saved.text);
   });
 
   String _newDropboxPlaylistPath(String name) {
-    final basename = _playlistBasename(name);
+    final basename = _fileBasename(name, fallback: 'Setlist');
     final known = source.files.keys.map((path) => path.toLowerCase()).toSet();
     var filename = '$basename.lst';
     var suffix = 2;
@@ -659,18 +716,23 @@ class Library extends ChangeNotifier {
     return key == null ? song.id : '${song.id} [$key]';
   }
 
-  Future<void> _updateDropboxCache(String id, SourceFile? saved) async {
+  Future<void> _updateCachedFile(String id, SourceFile? saved) async {
     final files = {...source.files};
     if (saved == null) {
       files.remove(id);
     } else {
       files[id] = saved;
     }
-    source = SongSource('dropbox', source.path, files, account: source.account);
+    source = SongSource(
+      source.kind,
+      source.path,
+      files,
+      account: source.account,
+    );
     try {
       await storage.write('source', source.toJson());
     } on FileSystemException {
-      issue = 'Saved in Dropbox. The offline cache could not be updated.';
+      issue = 'The file was saved. The offline cache could not be updated.';
     }
   }
 
@@ -745,7 +807,7 @@ class Library extends ChangeNotifier {
         ? Directory(source.path)
         : await storage.playlistDirectory();
     final root = await folder.resolveSymbolicLinks();
-    final basename = _playlistBasename(set.name);
+    final basename = _fileBasename(set.name, fallback: 'Setlist');
     var filename = '$basename.lst';
     var suffix = 2;
     while ((local && source.files.containsKey(filename)) ||
@@ -766,12 +828,12 @@ class Library extends ChangeNotifier {
     return _PlaylistFile(root, filename, text);
   }
 
-  String _playlistBasename(String name) {
+  String _fileBasename(String name, {required String fallback}) {
     final cleaned = name
         .replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1F]'), '_')
         .replaceFirst(RegExp(r'^[.\s]+'), '');
     return cleaned.isEmpty
-        ? 'Setlist'
+        ? fallback
         : String.fromCharCodes(cleaned.runes.take(60));
   }
 
@@ -967,6 +1029,7 @@ class Library extends ChangeNotifier {
       'imports': _imports.toList(),
       'shifts': songShifts,
       'themeMode': appearance.value.name,
+      'chordNotation': chordNotation.name,
       'newestSetlistsFirst': _newestSetlistsFirst,
     });
     _pendingSave = _pendingSave.then((_) async {

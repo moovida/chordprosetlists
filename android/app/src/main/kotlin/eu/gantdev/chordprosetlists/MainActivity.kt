@@ -21,7 +21,6 @@ import javax.crypto.spec.GCMParameterSpec
 
 class MainActivity : FlutterActivity() {
     private val keyAlias = "chordprosetlists.pcloud"
-    private val credentials by lazy { getSharedPreferences(keyAlias, MODE_PRIVATE) }
     private var authorization: MethodChannel.Result? = null
     private var browserOpened = false
     private var performanceFullscreen = false
@@ -41,10 +40,22 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
             }
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "eu.gantdev.chordprosetlists/cloud")
+        configureCloudChannel(flutterEngine, "cloud", keyAlias)
+        configureCloudChannel(flutterEngine, "dropbox", "chordprosetlists.dropbox")
+    }
+
+    private fun configureCloudChannel(flutterEngine: FlutterEngine, channel: String, alias: String) {
+        val credentials = getSharedPreferences(alias, MODE_PRIVATE)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "eu.gantdev.chordprosetlists/$channel")
             .setMethodCallHandler { call, result ->
                 try {
                     when (call.method) {
+                        "open" -> {
+                            val url = Uri.parse(call.arguments as String)
+                            require(channel == "dropbox" && url.scheme == "https" && url.host == "www.dropbox.com")
+                            startActivity(Intent(Intent.ACTION_VIEW, url))
+                            result.success(null)
+                        }
                         "authorize" -> {
                             if (authorization != null) {
                                 result.error("busy", "Sign-in is already in progress.", null)
@@ -57,7 +68,7 @@ class MainActivity : FlutterActivity() {
                         }
                         "save" -> {
                             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                            cipher.init(Cipher.ENCRYPT_MODE, secretKey())
+                            cipher.init(Cipher.ENCRYPT_MODE, secretKey(alias))
                             val ciphertext = cipher.doFinal((call.arguments as String).toByteArray(Charsets.UTF_8))
                             val saved = credentials.edit()
                                 .putString("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
@@ -74,7 +85,7 @@ class MainActivity : FlutterActivity() {
                             } else {
                                 val cipher = Cipher.getInstance("AES/GCM/NoPadding")
                                 val spec = GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP))
-                                cipher.init(Cipher.DECRYPT_MODE, secretKey(), spec)
+                                cipher.init(Cipher.DECRYPT_MODE, secretKey(alias), spec)
                                 result.success(String(cipher.doFinal(Base64.decode(data, Base64.NO_WRAP)), Charsets.UTF_8))
                             }
                         }
@@ -85,7 +96,7 @@ class MainActivity : FlutterActivity() {
                         else -> result.notImplemented()
                     }
                 } catch (_: Exception) {
-                    result.error("cloud", "Could not complete the pCloud operation.", null)
+                    result.error("cloud", "Could not complete the cloud operation.", null)
                 }
             }
     }
@@ -135,14 +146,14 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun secretKey(): SecretKey {
+    private fun secretKey(alias: String): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        val existing = store.getKey(keyAlias, null) as? SecretKey
+        val existing = store.getKey(alias, null) as? SecretKey
         if (existing != null) return existing
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         generator.init(
             KeyGenParameterSpec.Builder(
-                keyAlias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
             ).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .build()

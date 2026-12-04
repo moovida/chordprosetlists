@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'chordpro.dart';
+import 'dropbox.dart';
 
 class SetSong {
   const SetSong(this.songId, this.label, {this.shift = 0});
@@ -72,13 +73,14 @@ class _PlaylistDocument {
       ? const []
       : lines.skip(_header + 1).where(_isEntry).map((line) => line.trim());
 
-  String withOrder(List<String> labels) {
+  String withOrder(List<String> labels, {String? title}) {
     final order = labels.iterator;
     final original = {
       for (final line in lines.skip(_header + 1).where(_isEntry))
         line.trim(): line,
     };
     final result = lines.take(_header + 1).toList();
+    if (title != null && title != this.title) result[_header] = title;
     var lastSong = result.length;
     for (final line in lines.skip(_header + 1)) {
       if (!_isEntry(line)) {
@@ -173,7 +175,9 @@ class SongSource {
   final String account;
   final Map<String, SourceFile> files;
 
-  String get identity => '$kind:$account:$path';
+  bool get isDropbox => kind == 'dropbox';
+  String get identity =>
+      '$kind:$account:${isDropbox ? path.toLowerCase() : path}';
   String get label => switch (kind) {
     'local' =>
       path
@@ -182,6 +186,7 @@ class SongSource {
               .lastOrNull ??
           path,
     'cloud' => path == '/' ? 'pCloud' : 'pCloud · ${path.split('/').last}',
+    'dropbox' => path == '/' ? 'Dropbox' : 'Dropbox · ${path.split('/').last}',
     _ => 'Demo library',
   };
 
@@ -204,10 +209,13 @@ class SongSource {
 }
 
 class Library extends ChangeNotifier {
-  Library({SetlistStorage? storage}) : storage = storage ?? SetlistStorage();
+  Library({SetlistStorage? storage, Dropbox? dropbox})
+    : storage = storage ?? SetlistStorage(),
+      dropbox = dropbox ?? Dropbox();
 
   final SetlistStorage storage;
   final PCloud cloud = PCloud();
+  final Dropbox dropbox;
   final appearance = ValueNotifier(ThemeMode.dark);
   SongSource source = _demo;
   List<Song> songs = [];
@@ -290,6 +298,8 @@ class Library extends ChangeNotifier {
       await useFolder(source.path);
     } else if (source.kind == 'cloud') {
       await syncCloud(source.path);
+    } else if (source.isDropbox) {
+      await syncDropbox(source.path);
     }
   }
 
@@ -300,6 +310,23 @@ class Library extends ChangeNotifier {
       notifyListeners();
     });
   });
+
+  Future<void> syncDropbox(
+    String path, {
+    String? appKey,
+    Future<String?> Function()? readCode,
+  }) => _load(
+    () => dropbox.download(
+      path,
+      source,
+      (done, total) {
+        progress = 'Downloading $done of $total';
+        notifyListeners();
+      },
+      appKey: appKey,
+      readCode: readCode,
+    ),
+  );
 
   Future<void> _load(Future<SongSource> Function() read) async {
     if (busy) return;
@@ -410,6 +437,9 @@ class Library extends ChangeNotifier {
         } on FileSystemException {
           issue = 'The song file was saved. The offline cache could not be updated.';
         }
+      } else if (source.isDropbox) {
+        final saved = await dropbox.upload(source, id, updated);
+        await _updateDropboxCache(id, saved);
       } else {
         await storage.writeOfflineChart(
           source,
@@ -475,7 +505,11 @@ class Library extends ChangeNotifier {
   bool get newestSetlistsFirst => _newestSetlistsFirst;
 
   List<Setlist> get orderedSetlists {
-    final dated = [for (final set in sets) (set: set, date: set._dateKey)];
+    final dated = [
+      for (final set in sets)
+        if (!isDropboxSet(set) || set._file!.root == source.identity)
+          (set: set, date: set._dateKey),
+    ];
     dated.sort((left, right) {
       final order = switch ((left.date, right.date)) {
         (null, null) => 0,
@@ -498,45 +532,147 @@ class Library extends ChangeNotifier {
     return _pendingSave;
   }
 
-  Setlist create(String name) {
-    final set = Setlist(_id(), name, []);
+  Future<Setlist> create(String name, {List<SetSong>? initial}) async {
+    final set = Setlist(_id(), name, initial ?? []);
+    if (source.isDropbox) await _saveDropboxPlaylist(set, name, set.entries);
     sets.insert(0, set);
     _save();
     return set;
   }
 
-  Setlist duplicate(Setlist original) {
+  Future<Setlist> duplicate(Setlist original) async {
     var name = '${original.name} copy';
     var counter = 2;
     while (sets.any((set) => set.name == name)) {
       name = '${original.name} copy ${counter++}';
     }
     final copy = Setlist(_id(), name, [...original.entries]);
+    if (source.isDropbox) await _saveDropboxPlaylist(copy, name, copy.entries);
     sets.insert(sets.indexOf(original) + 1, copy);
     _save();
     return copy;
   }
 
-  void rename(Setlist set, String name) {
+  Future<void> rename(Setlist set, String name) async {
+    if (isDropboxSet(set)) await _saveDropboxPlaylist(set, name, set.entries);
     set.name = name;
     _save();
   }
 
-  void delete(Setlist set) {
+  Future<void> delete(Setlist set) async {
+    if (isDropboxSet(set)) {
+      await _changeDropboxPlaylist(set, () async {
+        final path = set._file!.path;
+        await dropbox.delete(source, path);
+        await _updateDropboxCache(path, null);
+      });
+    }
     sets.remove(set);
     _save();
   }
 
-  void edit(Setlist set, List<SetSong> entries) {
+  Future<void> edit(Setlist set, List<SetSong> entries) async {
+    if (isDropboxSet(set)) await _saveDropboxPlaylist(set, set.name, entries);
     set.entries = entries;
     _save();
   }
 
-  void addSongs(Setlist set, Iterable<Song> songs) => edit(set, [
-    ...set.entries,
-    for (final song in songs)
-      SetSong(song.id, song.title, shift: shiftFor(song.id)),
-  ]);
+  SetSong setSong(Song song) =>
+      SetSong(song.id, song.title, shift: shiftFor(song.id));
+
+  Future<void> addSongs(Setlist set, Iterable<Song> songs) =>
+      edit(set, [...set.entries, ...songs.map(setSong)]);
+
+  bool isDropboxSet(Setlist set) =>
+      set._file?.root.startsWith('dropbox:') ?? false;
+
+  Future<void> _changeDropboxPlaylist(
+    Setlist set,
+    Future<void> Function() change,
+  ) async {
+    if (busy) {
+      throw const LibraryException('The library is busy. Try again shortly.');
+    }
+    final file = set._file;
+    if (!source.isDropbox ||
+        (file != null &&
+            (file.root != source.identity ||
+                source.files[file.path]?.text != file.text))) {
+      throw const LibraryException(
+        'This Dropbox setlist changed. Sync now and try again.',
+      );
+    }
+
+    busy = true;
+    issue = null;
+    notifyListeners();
+    try {
+      await change();
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _saveDropboxPlaylist(
+    Setlist set,
+    String name,
+    List<SetSong> entries,
+  ) => _changeDropboxPlaylist(set, () async {
+    final file = set._file;
+    final document = file == null ? null : _PlaylistDocument(file.text);
+    final known = document?.labels.toSet() ?? {};
+    final labels = [
+      for (final entry in entries)
+        if (known.contains(entry.label) && set.entries.contains(entry))
+          entry.label
+        else
+          _dropboxPlaylistLabel(entry),
+    ];
+    final path = file?.path ?? _newDropboxPlaylistPath(name);
+    final text = document == null
+        ? [name, ...labels, ''].join('\n')
+        : document.withOrder(labels, title: name);
+    if (file?.text == text) return;
+    final saved = await dropbox.upload(source, path, text);
+    await _updateDropboxCache(path, saved);
+    set._file = _PlaylistFile(source.identity, path, saved.text);
+  });
+
+  String _newDropboxPlaylistPath(String name) {
+    final basename = _playlistBasename(name);
+    final known = source.files.keys.map((path) => path.toLowerCase()).toSet();
+    var filename = '$basename.lst';
+    var suffix = 2;
+    while (known.contains(filename.toLowerCase())) {
+      filename = '$basename ${suffix++}.lst';
+    }
+    return filename;
+  }
+
+  String _dropboxPlaylistLabel(SetSong entry) {
+    final song = resolve(entry);
+    if (song == null) return entry.label;
+    final key =
+        entry.writtenKey ??
+        (entry.shift == 0 ? null : song.transposedKey(entry.shift));
+    return key == null ? song.id : '${song.id} [$key]';
+  }
+
+  Future<void> _updateDropboxCache(String id, SourceFile? saved) async {
+    final files = {...source.files};
+    if (saved == null) {
+      files.remove(id);
+    } else {
+      files[id] = saved;
+    }
+    source = SongSource('dropbox', source.path, files, account: source.account);
+    try {
+      await storage.write('source', source.toJson());
+    } on FileSystemException {
+      issue = 'Saved in Dropbox. The offline cache could not be updated.';
+    }
+  }
 
   Future<void> moveSong(Setlist set, SetSong entry, int to) async {
     if (busy) {
@@ -554,6 +690,11 @@ class Library extends ChangeNotifier {
 
     final entries = [...set.entries];
     entries.insert(to, entries.removeAt(from));
+    if (isDropboxSet(set)) {
+      await edit(set, entries);
+      await _pendingSave;
+      return;
+    }
     busy = true;
     notifyListeners();
     try {
@@ -578,7 +719,7 @@ class Library extends ChangeNotifier {
       } else {
         set._file = await _createPlaylistFile(set, entries);
       }
-      edit(set, entries);
+      await edit(set, entries);
       await _pendingSave;
     } finally {
       busy = false;
@@ -604,12 +745,7 @@ class Library extends ChangeNotifier {
         ? Directory(source.path)
         : await storage.playlistDirectory();
     final root = await folder.resolveSymbolicLinks();
-    final cleaned = set.name
-        .replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1F]'), '_')
-        .replaceFirst(RegExp(r'^[.\s]+'), '');
-    final basename = cleaned.isEmpty
-        ? 'Setlist'
-        : String.fromCharCodes(cleaned.runes.take(60));
+    final basename = _playlistBasename(set.name);
     var filename = '$basename.lst';
     var suffix = 2;
     while ((local && source.files.containsKey(filename)) ||
@@ -628,6 +764,15 @@ class Library extends ChangeNotifier {
     await _writeLocalFile(root, filename, null, text);
     if (local) _imports.add('${source.identity}/$filename');
     return _PlaylistFile(root, filename, text);
+  }
+
+  String _playlistBasename(String name) {
+    final cleaned = name
+        .replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1F]'), '_')
+        .replaceFirst(RegExp(r'^[.\s]+'), '');
+    return cleaned.isEmpty
+        ? 'Setlist'
+        : String.fromCharCodes(cleaned.runes.take(60));
   }
 
   void _importLists() {
@@ -694,6 +839,45 @@ class Library extends ChangeNotifier {
       for (final item in source.files.entries)
         if (isSetlist(item.key)) item.key: _PlaylistDocument(item.value.text),
     };
+    if (source.isDropbox) {
+      sets.removeWhere((set) {
+        final file = set._file;
+        if (file == null ||
+            file.root != source.identity ||
+            documents[file.path]?.title != null) {
+          return false;
+        }
+        changed = true;
+        return true;
+      });
+      for (final item in documents.entries) {
+        final title = item.value.title;
+        if (title == null) continue;
+        final id = item.key;
+        final text = source.files[id]!.text;
+        final linked = sets
+            .where(
+              (set) =>
+                  set._file?.root == source.identity && set._file?.path == id,
+            )
+            .firstOrNull;
+        final entries = parseEntries(item.value.labels);
+        if (linked != null &&
+            linked._file!.text == text &&
+            _sameEntries(linked.entries, entries)) {
+          continue;
+        }
+        final set = linked ?? Setlist(_id(), title, entries);
+        set.name = title;
+        set.entries = entries;
+        set._file = _PlaylistFile(source.identity, id, text);
+        if (linked == null) sets.add(set);
+        changed = true;
+      }
+      if (changed) _save();
+      return;
+    }
+
     for (final item in documents.entries) {
       final document = item.value;
       final title = document.title;
@@ -763,6 +947,18 @@ class Library extends ChangeNotifier {
       changed = true;
     }
     if (changed) _save();
+  }
+
+  bool _sameEntries(List<SetSong> left, List<SetSong> right) {
+    if (left.length != right.length) return false;
+    for (var index = 0; index < left.length; index++) {
+      final a = left[index];
+      final b = right[index];
+      if (a.songId != b.songId || a.label != b.label || a.shift != b.shift) {
+        return false;
+      }
+    }
+    return true;
   }
 
   void _save() {

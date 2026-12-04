@@ -34,6 +34,17 @@ env -u GSETTINGS_SCHEMA_DIR -u GTK_PATH XDG_DATA_DIRS=/usr/local/share:/usr/shar
 
 Use `flutter run -d <device-id>` to install on a connected device. iPad builds require macOS, Xcode, and Apple signing. For an Android test APK, run `flutter build apk --debug`.
 
+### Dropbox
+
+1. In the [Dropbox App Console](https://www.dropbox.com/developers/apps/create), create a **Scoped access** app. Choose **App folder** for a dedicated library folder under `Apps` in your Dropbox, or **Full Dropbox** to use an existing folder. Development status lets you link your own account.
+2. On the **Permissions** tab, enable `account_info.read`, `files.metadata.read`, `files.content.read`, and `files.content.write`, then click **Submit**. In **Settings**, enable **Allow public clients** under OAuth 2 and copy the **App key**. Leave **Redirect URIs** blank. The app uses Dropbox’s [authorization code flow with PKCE](https://docs.dropboxapi.com/dropbox-api/docs/oauth#implementing-pkce).
+3. In chordprosetlists, open **Library sources → Set up Dropbox**, enter the app key, and select **Connect and sync**. Approve access in your browser and paste the one-time authorization code back into chordprosetlists. The default path `/` syncs the entire app folder with **App folder** access. Use `/SongBook` for a subfolder or to select that folder with **Full Dropbox** access. You can prefill the app key at build time with `--dart-define=DROPBOX_APP_KEY=<key>`.
+4. Copy your ChordPro and `.lst` files into the selected Dropbox folder. Use **Library sources → Sync now** on each mobile device to pull them down for offline use. On Linux, you can choose the folder in your local Dropbox directory.
+
+Saving a chart or a transposition uploads the revised ChordPro file. Creating, editing, reordering, duplicating, and deleting Dropbox setlists updates their `.lst` files. Setlist renaming updates the title inside the existing file. Uploads require a connection. If another device has changed the file, sync before retrying. Keep a copy of any unsaved chart edits before closing the editor.
+
+### pCloud
+
 1. Register an app in [pCloud My Apps](https://docs.pcloud.com/my_apps/) and add `eu.gantdev.chordprosetlists://oauth` under **Redirect URIs**. Use the app key as the client ID. chordprosetlists uses pCloud’s [client-side OAuth flow](https://docs.pcloud.com/methods/oauth_2.0/authorize.html).
 2. In chordprosetlists, open **Library sources → Set up pCloud**. Enter the client ID and the pCloud folder path, such as `/SongBook`. Select **Connect and sync**. To prefill the ID at build time, pass `--dart-define=PCLOUD_CLIENT_ID=<id>`.
 3. Use **Sync now** in Library sources to pull changes. Downloaded charts are available offline, and a failed sync keeps the previous download. Setlist edits and transpositions are stored on the device.

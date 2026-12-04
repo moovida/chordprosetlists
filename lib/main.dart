@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'chordpro.dart';
+import 'dropbox.dart';
 import 'editor.dart';
 import 'library.dart';
 import 'performance.dart';
@@ -507,7 +508,12 @@ class _WorkspaceState extends State<_Workspace> {
                     if (action == 'move') {
                       _askPosition(set, entry);
                     } else if (action == 'remove') {
-                      _library.edit(set, [...set.entries]..removeAt(index));
+                      _saveSetChange(
+                        () => _library.edit(
+                          set,
+                          [...set.entries]..removeAt(index),
+                        ),
+                      );
                     } else if (action == 'edit' && song != null) {
                       _editSong(song);
                     } else {
@@ -560,14 +566,17 @@ class _WorkspaceState extends State<_Workspace> {
     );
   }
 
-  Future<void> _moveSetSong(Setlist set, SetSong entry, int index) async {
+  Future<void> _moveSetSong(Setlist set, SetSong entry, int index) =>
+      _saveSetChange(() => _library.moveSong(set, entry, index));
+
+  Future<void> _saveSetChange(Future<void> Function() change) async {
     try {
-      await _library.moveSong(set, entry, index);
+      await change();
     } catch (error) {
       if (!mounted) return;
       final message = error is LibraryException
           ? error.message
-          : 'Could not save the playlist file.';
+          : 'Could not save the setlist change.';
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(message)));
     }
@@ -602,16 +611,24 @@ class _WorkspaceState extends State<_Workspace> {
     switch (action) {
       case _SetAction.rename:
         final name = await _askName('Rename setlist', set.name);
-        if (name != null && mounted) _library.rename(set, name);
+        if (name != null && mounted) {
+          await _saveSetChange(() => _library.rename(set, name));
+        }
       case _SetAction.duplicate:
-        final copy = _library.duplicate(set);
-        _navigate(_View.sets, copy);
+        await _saveSetChange(() async {
+          final copy = await _library.duplicate(set);
+          if (mounted) _navigate(_View.sets, copy);
+        });
       case _SetAction.delete:
         final confirmed = await showDialog<bool>(
           context: context,
           builder: (context) => AlertDialog(
             title: const Text('Delete setlist?'),
-            content: Text('Remove “${set.name}” from your setlists?'),
+            content: Text(
+              _library.isDropboxSet(set)
+                  ? 'Delete “${set.name}” from Dropbox and synced devices?'
+                  : 'Remove “${set.name}” from your setlists?',
+            ),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(context, false),
@@ -625,8 +642,10 @@ class _WorkspaceState extends State<_Workspace> {
           ),
         );
         if (confirmed == true && mounted) {
-          if (_selected == set) _navigate(_View.sets);
-          _library.delete(set);
+          await _saveSetChange(() async {
+            await _library.delete(set);
+            if (mounted && _selected == set) _navigate(_View.sets);
+          });
         }
     }
   }
@@ -639,7 +658,12 @@ class _WorkspaceState extends State<_Workspace> {
 
   Future<void> _newSet() async {
     final name = await _askName('New setlist');
-    if (name != null && mounted) _navigate(_View.sets, _library.create(name));
+    if (name != null && mounted) {
+      await _saveSetChange(() async {
+        final set = await _library.create(name);
+        if (mounted) _navigate(_View.sets, set);
+      });
+    }
   }
 
   Future<List<Song>?> _chooseSongs({bool single = false}) {
@@ -664,16 +688,23 @@ class _WorkspaceState extends State<_Workspace> {
 
   Future<void> _pickSongs(Setlist set) async {
     final songs = await _chooseSongs();
-    if (songs != null && mounted) _library.addSongs(set, songs);
+    if (songs != null && songs.isNotEmpty && mounted) {
+      await _saveSetChange(() => _library.addSongs(set, songs));
+    }
   }
 
   Future<void> _replaceSong(Setlist set, int index) async {
+    final entry = set.entries[index];
     final result = await _chooseSongs(single: true);
-    if (result == null || !mounted) return;
+    if (result == null || !mounted || !set.entries.contains(entry)) return;
     final song = result.single;
     final entries = [...set.entries];
-    entries[index] = SetSong(song.id, song.title, shift: entries[index].shift);
-    _library.edit(set, entries);
+    entries[entries.indexOf(entry)] = SetSong(
+      song.id,
+      song.title,
+      shift: entry.shift,
+    );
+    await _saveSetChange(() => _library.edit(set, entries));
   }
 
   Future<void> _addToSet(Song song) async {
@@ -697,24 +728,27 @@ class _WorkspaceState extends State<_Workspace> {
       ),
     );
     if (!mounted || picked == null) return;
-    Setlist? set;
-    if (picked is Setlist) {
-      set = picked;
-    } else {
-      final name = await _askName('New setlist');
-      if (name != null && mounted) set = _library.create(name);
-    }
-    if (set == null || !mounted) return;
-    _library.addSongs(set, [song]);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Added ${song.title} to ${set.name}'),
-        action: SnackBarAction(
-          label: 'Open setlist',
-          onPressed: () => _navigate(_View.sets, set),
+    final name = picked is Setlist ? null : await _askName('New setlist');
+    if (!mounted || picked is! Setlist && name == null) return;
+    await _saveSetChange(() async {
+      final Setlist set;
+      if (picked is Setlist) {
+        set = picked;
+        await _library.addSongs(set, [song]);
+      } else {
+        set = await _library.create(name!, initial: [_library.setSong(song)]);
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Added ${song.title} to ${set.name}'),
+          action: SnackBarAction(
+            label: 'Open setlist',
+            onPressed: () => _navigate(_View.sets, set),
+          ),
         ),
-      ),
-    );
+      );
+    });
   }
 
   Future<Song?> _editSong(Song song) async {
@@ -727,9 +761,11 @@ class _WorkspaceState extends State<_Workspace> {
         builder: (_) => SongEditor(
           song: song,
           source: raw,
-          destination: source.kind == 'local'
-              ? song.id
-              : '${song.filename} · Saved on this device',
+          destination: switch (source.kind) {
+            'local' => song.id,
+            'dropbox' => '${song.id} · Saves to Dropbox',
+            _ => '${song.filename} · Saved on this device',
+          },
           downloaded: source.kind == 'cloud'
               ? source.files[song.id]?.text
               : null,
@@ -820,7 +856,7 @@ class _WorkspaceState extends State<_Workspace> {
             SimpleDialogOption(
               onPressed: () => Navigator.pop(context, 'refresh'),
               child: Text(
-                _library.source.kind == 'cloud' ? 'Sync now' : 'Refresh folder',
+                _library.source.kind == 'local' ? 'Refresh folder' : 'Sync now',
               ),
             ),
           if (Library.desktop)
@@ -829,6 +865,15 @@ class _WorkspaceState extends State<_Workspace> {
               child: const Text('Choose a local folder…'),
             )
           else ...[
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, 'dropbox'),
+              child: const Text('Set up Dropbox…'),
+            ),
+            if (_library.source.isDropbox)
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(context, 'disconnectDropbox'),
+                child: const Text('Disconnect Dropbox account'),
+              ),
             SimpleDialogOption(
               onPressed: () => Navigator.pop(context, 'cloud'),
               child: const Text('Set up pCloud…'),
@@ -861,27 +906,68 @@ class _WorkspaceState extends State<_Workspace> {
         if (settings != null && mounted) {
           await _library.syncCloud(settings.$1, clientId: settings.$2);
         }
-      case 'disconnect':
-        try {
-          await _library.cloud.disconnect();
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text(
-                  'pCloud disconnected. Downloaded songs are available offline.',
-                ),
-              ),
-            );
-          }
-        } catch (_) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text('Could not disconnect pCloud. Try again.'),
-              ),
-            );
-          }
+      case 'dropbox':
+        final settings = await showDialog<(String, String?)>(
+          context: context,
+          builder: (_) => _CloudDialog(
+            path: _library.source.isDropbox ? _library.source.path : '/',
+            connected: _library.source.isDropbox,
+            dropbox: true,
+          ),
+        );
+        if (settings != null && mounted) {
+          await _library.syncDropbox(
+            settings.$1,
+            appKey: settings.$2,
+            readCode: _readDropboxCode,
+          );
         }
+      case 'disconnectDropbox':
+        await _disconnectCloud('Dropbox', _library.dropbox.disconnect);
+      case 'disconnect':
+        await _disconnectCloud('pCloud', _library.cloud.disconnect);
+    }
+    if (mounted &&
+        _selected != null &&
+        !_library.orderedSetlists.contains(_selected)) {
+      _navigate(_View.sets);
+    }
+  }
+
+  Future<String?> _readDropboxCode() async {
+    if (!mounted) return null;
+    return showDialog<String>(
+      context: context,
+      builder: (_) => const _NameDialog(
+        'Finish Dropbox sign-in',
+        '',
+        description: 'Approve access in your browser, copy the authorization code, then return here and paste it.',
+        label: 'Dropbox authorization code',
+        action: 'Connect and sync',
+      ),
+    );
+  }
+
+  Future<void> _disconnectCloud(
+    String provider,
+    Future<void> Function() disconnect,
+  ) async {
+    final String message;
+    try {
+      await disconnect();
+      message =
+          '$provider disconnected. Downloaded songs are available offline.';
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not disconnect $provider. Try again.')),
+        );
+      }
+      return;
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
     }
   }
 }
@@ -1504,9 +1590,18 @@ class _Notice extends StatelessWidget {
 }
 
 class _NameDialog extends StatefulWidget {
-  const _NameDialog(this.heading, this.initial);
+  const _NameDialog(
+    this.heading,
+    this.initial, {
+    this.description,
+    this.label = 'Setlist name',
+    this.action = 'Save',
+  });
   final String heading;
   final String initial;
+  final String? description;
+  final String label;
+  final String action;
 
   @override
   State<_NameDialog> createState() => _NameDialogState();
@@ -1528,13 +1623,25 @@ class _NameDialogState extends State<_NameDialog> {
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: Text(widget.heading),
-    content: TextField(
-      controller: _name,
-      autofocus: true,
-      maxLength: 100,
-      decoration: const InputDecoration(labelText: 'Setlist name'),
-      onChanged: (_) => setState(() {}),
-      onSubmitted: (_) => _submit(),
+    scrollable: true,
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (widget.description case final description?) ...[
+          Text(description),
+          const SizedBox(height: 12),
+        ],
+        TextField(
+          controller: _name,
+          autofocus: true,
+          maxLength: widget.description == null ? 100 : null,
+          autocorrect: widget.description == null,
+          decoration: InputDecoration(labelText: widget.label),
+          onChanged: (_) => setState(() {}),
+          onSubmitted: (_) => _submit(),
+        ),
+      ],
     ),
     actions: [
       TextButton(
@@ -1543,7 +1650,7 @@ class _NameDialogState extends State<_NameDialog> {
       ),
       FilledButton(
         onPressed: _name.text.trim().isEmpty ? null : _submit,
-        child: const Text('Save'),
+        child: Text(widget.action),
       ),
     ],
   );
@@ -1762,9 +1869,14 @@ class _SongPickerState extends State<_SongPicker> {
 }
 
 class _CloudDialog extends StatefulWidget {
-  const _CloudDialog({required this.path, required this.connected});
+  const _CloudDialog({
+    required this.path,
+    required this.connected,
+    this.dropbox = false,
+  });
   final String path;
   final bool connected;
+  final bool dropbox;
 
   @override
   State<_CloudDialog> createState() => _CloudDialogState();
@@ -1772,7 +1884,11 @@ class _CloudDialog extends StatefulWidget {
 
 class _CloudDialogState extends State<_CloudDialog> {
   late final _path = TextEditingController(text: widget.path);
-  final _client = TextEditingController(text: PCloud.defaultClientId);
+  late final _client = TextEditingController(
+    text: widget.dropbox ? Dropbox.defaultAppKey : PCloud.defaultClientId,
+  );
+
+  String get _provider => widget.dropbox ? 'Dropbox' : 'pCloud';
 
   @override
   void dispose() {
@@ -1793,19 +1909,26 @@ class _CloudDialogState extends State<_CloudDialog> {
   @override
   Widget build(BuildContext context) => AlertDialog(
     scrollable: true,
-    title: const Text('pCloud library'),
+    title: Text('$_provider library'),
     content: SizedBox(
       width: 410,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('Download a pCloud folder for offline playing.'),
+          Text(
+            widget.dropbox
+                ? 'Sync songs and setlists for offline playing. Saving uploads changes to Dropbox.'
+                : 'Download a pCloud folder for offline playing.',
+          ),
           const SizedBox(height: 14),
           TextField(
             controller: _path,
-            decoration: const InputDecoration(
-              labelText: 'pCloud folder path',
+            decoration: InputDecoration(
+              labelText: '$_provider folder path',
               hintText: '/SongBook',
+              helperText: widget.dropbox
+                  ? 'Use / for the root of your app folder.'
+                  : null,
             ),
           ),
           const SizedBox(height: 12),
@@ -1813,19 +1936,23 @@ class _CloudDialogState extends State<_CloudDialog> {
             controller: _client,
             autocorrect: false,
             onChanged: (_) => setState(() {}),
-            decoration: const InputDecoration(
-              labelText: 'pCloud app client ID',
+            decoration: InputDecoration(
+              labelText: widget.dropbox
+                  ? 'Dropbox app key'
+                  : 'pCloud app client ID',
             ),
           ),
-          const SizedBox(height: 12),
-          Text(
-            'Add the redirect URI in pCloud My Apps.',
-            style: TextStyle(color: context.palette.muted),
-          ),
-          SelectableText(
-            PCloud.callback,
-            style: TextStyle(color: context.palette.info),
-          ),
+          if (!widget.dropbox) ...[
+            const SizedBox(height: 12),
+            Text(
+              'Add the redirect URI in pCloud My Apps.',
+              style: TextStyle(color: context.palette.muted),
+            ),
+            SelectableText(
+              PCloud.callback,
+              style: TextStyle(color: context.palette.info),
+            ),
+          ],
         ],
       ),
     ),

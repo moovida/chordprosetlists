@@ -145,9 +145,9 @@ e|---|
     expect(original.name, 'Practice');
     expect(library.resolve(original.entries[0])?.id, 'song.pro');
     expect(library.resolve(original.entries[1]), isNull);
-    final copy = library.duplicate(original);
-    library.edit(copy, [copy.entries.first.transpose(3)]);
-    library.delete(original);
+    final copy = await library.duplicate(original);
+    await library.edit(copy, [copy.entries.first.transpose(3)]);
+    await library.delete(original);
     library.setThemeMode(ThemeMode.light);
     await library.reverseSetlistOrder();
     library.changeSongKey('song.pro', -2);
@@ -234,7 +234,7 @@ e|---|
         'Concert\nLead [Am]\nEncore\nCloser\n',
       );
 
-      final copy = library.duplicate(set);
+      final copy = await library.duplicate(set);
       await library.moveSong(copy, copy.entries.last, 0);
       final newPlaylist = File('${folder.path}/Concert copy.lst');
       expect(
@@ -1048,11 +1048,11 @@ class _PreviewLibrary extends Library {
     final entries = [...set.entries];
     entries.remove(entry);
     entries.insert(to, entry);
-    edit(set, entries);
+    await edit(set, entries);
   }
 
   @override
-  void edit(Setlist set, List<SetSong> entries) {
+  Future<void> edit(Setlist set, List<SetSong> entries) async {
     set.entries = entries;
     notifyListeners();
   }

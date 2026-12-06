@@ -708,7 +708,7 @@ class _WorkspaceState extends State<_Workspace> {
         if (location == null) return;
         await XFile.fromData(bytes, name: filename).saveTo(location.path);
       } else {
-        final location = await FilePicker.platform.saveFile(
+        final location = await FilePicker.saveFile(
           dialogTitle: 'Save $type',
           fileName: filename,
           bytes: bytes,

@@ -1,3 +1,4 @@
+import 'package:file_picker/file_picker.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -8,6 +9,7 @@ import 'editor.dart';
 import 'import_song.dart';
 import 'library.dart';
 import 'performance.dart';
+import 'setlist_export.dart';
 import 'theme.dart';
 
 void main() {
@@ -56,7 +58,7 @@ class _ChordProSetlistsAppState extends State<ChordProSetlistsApp> {
 
 enum _View { songs, sets }
 
-enum _SetAction { rename, duplicate, delete }
+enum _SetAction { rename, duplicate, exportZip, exportPdf, delete }
 
 class _Workspace extends StatefulWidget {
   const _Workspace({required this.library});
@@ -73,6 +75,7 @@ class _WorkspaceState extends State<_Workspace> {
   Setlist? _selected;
   String _query = '';
   String _sort = 'Title';
+  bool _exporting = false;
 
   @override
   void dispose() {
@@ -615,10 +618,22 @@ class _WorkspaceState extends State<_Workspace> {
   Widget _setMenu(Setlist set) => PopupMenuButton<_SetAction>(
     tooltip: 'Setlist options',
     onSelected: (action) => _setAction(set, action),
-    itemBuilder: (_) => const [
-      PopupMenuItem(value: _SetAction.rename, child: Text('Rename')),
-      PopupMenuItem(value: _SetAction.duplicate, child: Text('Duplicate')),
-      PopupMenuItem(value: _SetAction.delete, child: Text('Delete')),
+    itemBuilder: (_) => [
+      const PopupMenuItem(value: _SetAction.rename, child: Text('Rename')),
+      const PopupMenuItem(value: _SetAction.duplicate, child: Text('Duplicate')),
+      const PopupMenuDivider(),
+      PopupMenuItem(
+        value: _SetAction.exportZip,
+        enabled: !_exporting && !_library.busy,
+        child: const Text('Export ChordPro ZIP…'),
+      ),
+      PopupMenuItem(
+        value: _SetAction.exportPdf,
+        enabled: !_exporting && !_library.busy && set.entries.isNotEmpty,
+        child: const Text('Export A4 PDF…'),
+      ),
+      const PopupMenuDivider(),
+      const PopupMenuItem(value: _SetAction.delete, child: Text('Delete')),
     ],
   );
 
@@ -634,6 +649,10 @@ class _WorkspaceState extends State<_Workspace> {
           final copy = await _library.duplicate(set);
           if (mounted) _navigate(_View.sets, copy);
         });
+      case _SetAction.exportZip:
+        await _exportSetlist(set, pdf: false);
+      case _SetAction.exportPdf:
+        await _exportSetlist(set, pdf: true);
       case _SetAction.delete:
         final confirmed = await showDialog<bool>(
           context: context,
@@ -662,6 +681,56 @@ class _WorkspaceState extends State<_Workspace> {
             if (mounted && _selected == set) _navigate(_View.sets);
           });
         }
+    }
+  }
+
+  Future<void> _exportSetlist(Setlist set, {required bool pdf}) async {
+    if (_exporting || _library.busy) return;
+    setState(() => _exporting = true);
+    final extension = pdf ? 'pdf' : 'zip';
+    final type = pdf ? 'PDF' : 'ZIP';
+    try {
+      final export = SetlistExport(_library, set);
+      final filename = '${export.filenameBase}.$extension';
+      final bytes = pdf
+          ? await export.pdf(
+              await rootBundle.load('assets/fonts/DejaVuSansMono.ttf'),
+            )
+          : await export.zip();
+      if (!mounted) return;
+      if (Library.desktop) {
+        final location = await getSaveLocation(
+          suggestedName: filename,
+          acceptedTypeGroups: [
+            XTypeGroup(label: type, extensions: [extension]),
+          ],
+        );
+        if (location == null) return;
+        await XFile.fromData(bytes, name: filename).saveTo(location.path);
+      } else {
+        final location = await FilePicker.platform.saveFile(
+          dialogTitle: 'Save $type',
+          fileName: filename,
+          bytes: bytes,
+        );
+        if (location == null) return;
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$type export saved.')),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        final message = error is LibraryException
+            ? error.message
+            : 'Could not export the setlist as $type.';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(message)),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _exporting = false);
     }
   }
 
@@ -917,6 +986,11 @@ class _WorkspaceState extends State<_Workspace> {
                 _library.source.kind == 'local' ? 'Refresh folder' : 'Sync now',
               ),
             ),
+          if (_library.latestSync != null)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, 'syncLog'),
+              child: const Text('Latest sync log'),
+            ),
           if (Library.desktop)
             SimpleDialogOption(
               onPressed: () => Navigator.pop(context, 'folder'),
@@ -946,9 +1020,12 @@ class _WorkspaceState extends State<_Workspace> {
       ),
     );
     if (!mounted) return;
+    final previousLog = _library.latestSync;
     switch (choice) {
       case 'refresh':
         await _library.refresh();
+      case 'syncLog':
+        if (previousLog != null) await _showSyncLog(previousLog);
       case 'folder':
         await _chooseFolder();
       case 'cloud':
@@ -990,7 +1067,16 @@ class _WorkspaceState extends State<_Workspace> {
         !_library.orderedSetlists.contains(_selected)) {
       _navigate(_View.sets);
     }
+    final log = _library.latestSync;
+    if (mounted && log != null && log != previousLog) {
+      await _showSyncLog(log);
+    }
   }
+
+  Future<void> _showSyncLog(SyncLog log) => showDialog<void>(
+    context: context,
+    builder: (context) => _SyncLogDialog(log: log),
+  );
 
   Future<String?> _readDropboxCode() async {
     if (!mounted) return null;
@@ -1027,6 +1113,73 @@ class _WorkspaceState extends State<_Workspace> {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(message)));
     }
+  }
+}
+
+class _SyncLogDialog extends StatelessWidget {
+  const _SyncLogDialog({required this.log});
+
+  final SyncLog log;
+
+  @override
+  Widget build(BuildContext context) {
+    final time = log.time.toLocal();
+    final formats = MaterialLocalizations.of(context);
+    final date = formats.formatShortDate(time);
+    final clock = formats.formatTimeOfDay(
+      TimeOfDay.fromDateTime(time),
+      alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
+    );
+    final groups = [
+      ('New files', log.added),
+      ('Removed files', log.removed),
+      ('Modified files', log.modified),
+    ];
+    return AlertDialog(
+      title: const Text('Latest sync log'),
+      content: SizedBox(
+        width: 480,
+        height: log.hasChanges ? 320 : null,
+        child: CustomScrollView(
+          shrinkWrap: true,
+          slivers: [
+            SliverToBoxAdapter(child: Text('$date · $clock')),
+            if (!log.hasChanges)
+              const SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.only(top: 12),
+                  child: Text('No file changes.'),
+                ),
+              ),
+            for (final (label, paths) in groups)
+              if (paths.isNotEmpty) ...[
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 16, bottom: 4),
+                    child: Text(
+                      '$label (${paths.length})',
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
+                  ),
+                ),
+                SliverList.builder(
+                  itemCount: paths.length,
+                  itemBuilder: (context, index) => Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Text(paths[index]),
+                  ),
+                ),
+              ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Close'),
+        ),
+      ],
+    );
   }
 }
 

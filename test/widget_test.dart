@@ -638,6 +638,13 @@ Bridge:
       await tester.pumpAndSettle();
       expect(set.entries.single.songId, song.id);
 
+      await tester.tap(find.byTooltip('Setlist options'));
+      await tester.pumpAndSettle();
+      expect(find.text('Export ChordPro ZIP…'), findsOneWidget);
+      expect(find.text('Export A4 PDF…'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+
       await tester.tap(find.text('Play set'));
       await tester.pumpAndSettle();
       final sheet = find.byType(ChordSheet);

@@ -208,6 +208,62 @@ class SongSource {
   };
 }
 
+class SyncLog {
+  SyncLog._(
+    this.time,
+    List<String> added,
+    List<String> removed,
+    List<String> modified,
+  ) : added = List.unmodifiable(added),
+      removed = List.unmodifiable(removed),
+      modified = List.unmodifiable(modified);
+
+  factory SyncLog._between(SongSource previous, SongSource next) {
+    final before = previous.identity == next.identity
+        ? previous.files
+        : const <String, SourceFile>{};
+    final added = <String>[];
+    final modified = <String>[];
+    for (final MapEntry(key: path, value: file) in next.files.entries) {
+      final old = before[path];
+      if (old == null) {
+        added.add(path);
+      } else if (old.text != file.text) {
+        modified.add(path);
+      }
+    }
+    final removed = before.keys.where((path) => !next.files.containsKey(path));
+    return SyncLog._(
+      DateTime.now(),
+      added..sort(),
+      removed.toList()..sort(),
+      modified..sort(),
+    );
+  }
+
+  factory SyncLog._fromJson(Map<String, dynamic> json) => SyncLog._(
+    DateTime.parse(json['time'] as String),
+    (json['added'] as List).cast<String>(),
+    (json['removed'] as List).cast<String>(),
+    (json['modified'] as List).cast<String>(),
+  );
+
+  final DateTime time;
+  final List<String> added;
+  final List<String> removed;
+  final List<String> modified;
+
+  bool get hasChanges =>
+      added.isNotEmpty || removed.isNotEmpty || modified.isNotEmpty;
+
+  Map<String, Object> _toJson() => {
+    'time': time.toUtc().toIso8601String(),
+    'added': added,
+    'removed': removed,
+    'modified': modified,
+  };
+}
+
 class Library extends ChangeNotifier {
   Library({SetlistStorage? storage, Dropbox? dropbox})
     : storage = storage ?? SetlistStorage(),
@@ -229,6 +285,8 @@ class Library extends ChangeNotifier {
   bool busy = true;
   String? issue;
   String? progress;
+  SyncLog? _latestSync;
+  SyncLog? get latestSync => _latestSync;
   Future<void> _pendingSave = Future<void>.value();
 
   static bool get desktop =>
@@ -257,6 +315,9 @@ class Library extends ChangeNotifier {
       if (edits != null) _songEdits.addAll(edits.cast<String, String>());
       final previous = await storage.read('source');
       if (previous != null) source = SongSource.fromJson(previous);
+      if (previous?['latestSync'] case final Map<String, dynamic> log) {
+        _latestSync = SyncLog._fromJson(log);
+      }
       _index();
       final samplePath = Platform.environment['HOME'] == null
           ? null
@@ -270,7 +331,7 @@ class Library extends ChangeNotifier {
           ? samplePath
           : null;
       if (local != null) {
-        await _replace(await _readLocal(local, source));
+        await _replace(await _readLocal(local, source), preserveEmptyLog: true);
       } else {
         _importLists();
       }
@@ -364,12 +425,28 @@ class Library extends ChangeNotifier {
     _ => 'Could not finish the operation. Check your source and try again.',
   };
 
-  Future<void> _replace(SongSource next) async {
-    await storage.write('source', next.toJson());
+  Future<void> _replace(
+    SongSource next, {
+    bool preserveEmptyLog = false,
+  }) async {
+    final changes = SyncLog._between(source, next);
+    final log =
+        preserveEmptyLog &&
+            !changes.hasChanges &&
+            source.identity == next.identity
+        ? _latestSync
+        : changes;
+    await _writeSource(next, log);
     source = next;
+    _latestSync = log;
     _index();
     _importLists();
   }
+
+  Future<void> _writeSource(SongSource value, SyncLog? log) => storage.write(
+    'source',
+    {...value.toJson(), 'latestSync': ?log?._toJson()},
+  );
 
   void _index() {
     songs =
@@ -730,7 +807,7 @@ class Library extends ChangeNotifier {
       account: source.account,
     );
     try {
-      await storage.write('source', source.toJson());
+      await _writeSource(source, _latestSync);
     } on FileSystemException {
       issue = 'The file was saved. The offline cache could not be updated.';
     }

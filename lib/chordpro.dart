@@ -287,10 +287,12 @@ class Song {
             }
           case 'sot':
           case 'start_of_tab':
+          case 'sog':
           case 'start_of_grid':
             fixed = true;
           case 'eot':
           case 'end_of_tab':
+          case 'eog':
           case 'end_of_grid':
             fixed = false;
           case 'sov':

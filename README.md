@@ -58,6 +58,7 @@ Under **Chord notation**, choose **B/H (German)** to display B♭ as B and B nat
 ## Playing
 
 - Use the library search or add several songs at once from a setlist. Drag the handles or double-tap a song number and enter its new position. The setlist menu has rename, duplicate, and delete.
+- Open **Setlist options** and choose **Export ChordPro ZIP** for the song files and a SongBook `.lst` playlist. To reimport it, extract the ZIP and open the extracted folder as a library. **Export A4 PDF** creates a printable songbook with chords above the lyrics. Each song starts on a new page, and long songs continue across pages. Both exports follow the playing order and include setlist transpositions.
 - Setlists sort by dates in their names, such as `2026-06-05 Festa Tom` or `2025_10_10 Rehearsal`. Tap **Newest first** or **Oldest first** to reverse the date order. Undated setlists appear alphabetically below the dated ones.
 - Open a song directly or select **Play set**. On desktop, the title and controls share a compact overlay in the normal app window. Use **Back** to return to the library or setlist. On mobile, playback opens fullscreen. Tap the sheet to show or hide the controls.
 - Swipe left or right or use the keyboard arrow keys to change songs. Playback from the library follows the current search and sort order. With the controls visible, you can also use the on-screen arrows or tap the song counter to jump to another song.

@@ -881,6 +881,73 @@ Bridge:
     expect(current(), 'Gamma Live');
   });
 
+  test('suggests a key from the footer or the chart harmony', () {
+    String? suggest(String source) =>
+        Song.parse('chart.pro', source).suggestKey(source);
+
+    expect(suggest('[C]Verse\n----\n\n[Hm7/F#]\n{tag: verified}'), 'Hm');
+    expect(suggest('[D]Verse\n---\nBb'), 'Bb');
+    expect(suggest('---\n[Em]\n[G][C][D][G]\n[C][D][G]'), 'G');
+    expect(suggest('{sog}\n| Am Dm E7 Am |\n{eog}'), 'Am');
+    expect(suggest('# [Am]\n{sot}\n[D]\n{eot}\nOnly lyrics'), isNull);
+    expect(
+      setSourceKey('\uFEFF[C]Lyrics\r\n', 'G'),
+      '\uFEFF{key: G}\r\n[C]Lyrics\r\n',
+    );
+  });
+
+  testWidgets('sets the chart key from the setlist song menu', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final workspace = Directory.systemTemp.createTempSync('setlist-song-key-');
+    addTearDown(() => workspace.delete(recursive: true));
+    final folder = Directory('${workspace.path}/songs')..createSync();
+    final data = Directory('${workspace.path}/data')..createSync();
+    const body = '{t: The Shore}\r\n[G]Along the shore\r\n----\r\n[Bb]\r\n';
+    final chart = File('${folder.path}/shore.pro')..writeAsStringSync(body);
+    final library = Library(storage: SetlistStorage(data))..busy = false;
+    await tester.runAsync(() => library.useFolder(folder.path));
+    const entry = SetSong('shore.pro', 'The Shore');
+    library.sets.add(Setlist('test', 'Soundcheck', [entry]));
+    await tester.pumpWidget(ChordProSetlistsApp(library: library));
+    await tester.tap(find.text('Setlists'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Soundcheck'));
+    await tester.pumpAndSettle();
+
+    Future<void> openKey() async {
+      await tester.tap(find.byTooltip('Song options'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Set key'));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> save() async {
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Save'));
+        for (var attempt = 0; attempt < 100 && library.busy; attempt++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+      });
+      await tester.pumpAndSettle();
+    }
+
+    await openKey();
+    expect(find.text('Bb'), findsOneWidget);
+    await save();
+    expect(library.resolve(entry)?.key, 'Bb');
+    expect(chart.readAsStringSync(), '{key: Bb}\r\n$body');
+
+    await openKey();
+    await tester.enterText(find.byType(TextFormField), 'F#m');
+    await save();
+    expect(find.text('F#m'), findsOneWidget);
+    expect(library.resolve(entry)?.key, 'F#m');
+    expect(chart.readAsStringSync(), '{key: F#m}\r\n$body');
+  });
+
   testWidgets('swipes through a setlist and saves its song key on a phone', (
     tester,
   ) async {

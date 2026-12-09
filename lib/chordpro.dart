@@ -79,6 +79,75 @@ class Song {
     return formatChord('${match[0]}${minor ? 'm' : ''}', shift);
   }
 
+  String? suggestKey(String source) {
+    final ending = lines.reversed
+        .where(
+          (line) =>
+              !line.isGap &&
+              line.kind != LineKind.comment &&
+              line.kind != LineKind.chorusComment,
+        )
+        .take(2)
+        .toList();
+    if (ending.length == 2 &&
+        ending.every((line) => line.kind == LineKind.lyrics) &&
+        _keyDivider.hasMatch(ending[1].text.trim())) {
+      final footer = ending.first.text.trim();
+      final marker = chordMarker.firstMatch(footer);
+      final chord = _parseChord(
+        marker != null && marker[0] == footer ? marker[1]!.trim() : footer,
+      );
+      if (chord != null) return _chordKey(chord);
+    }
+
+    final chords = [
+      for (final token in sourceChords(source))
+        if (_parseChord(token.name) case final chord?) _chordKey(chord),
+    ];
+    if (chords.isEmpty) return null;
+
+    final harmony = chords
+        .map(
+          (chord) => (
+            pitch: pitchOf(chord, german: germanNotes)!,
+            minor: chord.endsWith('m'),
+          ),
+        )
+        .toList();
+    final candidates = <({int pitch, bool minor}), String>{};
+    final counts = <({int pitch, bool minor}), int>{};
+    for (var index = 0; index < chords.length; index++) {
+      final chord = harmony[index];
+      candidates.putIfAbsent(chord, () => chords[index]);
+      counts.update(chord, (count) => count + 1, ifAbsent: () => 1);
+    }
+
+    // Reward diatonic chords and give the opening and closing chords extra weight.
+    String? best;
+    num bestScore = double.negativeInfinity;
+    for (final candidate in candidates.keys) {
+      final majorDegrees = candidate.minor
+          ? _minorMajorDegrees
+          : _majorMajorDegrees;
+      final minorDegrees = candidate.minor
+          ? _minorMinorDegrees
+          : _majorMinorDegrees;
+      var score = counts[candidate]! * 2;
+      if (candidate == harmony.first) score += 3;
+      if (candidate == harmony.last) score += 4;
+      for (final entry in counts.entries) {
+        final degree = (entry.key.pitch - candidate.pitch) % 12;
+        final degrees = entry.key.minor ? minorDegrees : majorDegrees;
+        score += degrees.contains(degree) ? entry.value : -2 * entry.value;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        best = candidates[candidate];
+      }
+    }
+    return best;
+  }
+
   String transposeSource(String source, int shift) {
     final targetKey = transposedKey(shift);
     if (targetKey == null || shift % 12 == 0) return source;
@@ -148,9 +217,7 @@ class Song {
       }
       return line;
     });
-    if (hasKey) return '$bom$updated';
-    final newline = _sourceNewline.firstMatch(body)?.group(0) ?? '\n';
-    return '$bom{key: $targetKey}$newline$updated';
+    return hasKey ? '$bom$updated' : _prependKey(bom, updated, targetKey);
   }
 
   String? keyLabel(
@@ -431,6 +498,18 @@ final _keyDirective = RegExp(
   r'^(\s*\{\s*key\s*:\s*)([^}]*?)(\s*\}\s*)$',
   caseSensitive: false,
 );
+final _bareKeyDirective = RegExp(
+  r'^\s*\{\s*key\s*\}\s*$',
+  caseSensitive: false,
+);
+final _keyName = RegExp(
+  '^$_rootPattern$_accidental(?:m|min|minor|M|maj|major)?\$',
+);
+final _keyDivider = RegExp(r'^-{3,}$');
+const _majorMajorDegrees = {0, 5, 7};
+const _majorMinorDegrees = {2, 4, 9};
+const _minorMajorDegrees = {3, 7, 8, 10};
+const _minorMinorDegrees = {0, 5, 7};
 final _gridToken = RegExp(r'\[[^\[\]]+\]|([\s|])([^|\s\[\]]+)(?=[\s|]|$)');
 final _germanH = RegExp(r'\[H(?:[m#b♯♭0-9+°øΔ/]|\])|/H(?:[b#♯♭/]|\])');
 final chordMarker = RegExp(r'\[([^\[\]]+)\]');
@@ -590,6 +669,36 @@ RegExpMatch? _parseChord(String chord) {
 }
 
 bool isChordSymbol(String value) => _parseChord(value) != null;
+
+bool isKeyName(String value) => _keyName.hasMatch(value);
+
+String _chordKey(RegExpMatch chord) =>
+    '${chord[1]}${_minorMode.hasMatch(chord[2]!.trimLeft()) ? 'm' : ''}';
+
+String _prependKey(String bom, String source, String key) {
+  final newline = _sourceNewline.firstMatch(source)?.group(0) ?? '\n';
+  return '$bom{key: $key}$newline$source';
+}
+
+String setSourceKey(String source, String key) {
+  final bom = source.startsWith('\uFEFF') ? '\uFEFF' : '';
+  final body = source.substring(bom.length);
+  var hasKey = false;
+  final updated = body.replaceAllMapped(_sourceLine, (match) {
+    final line = match[0]!;
+    final directive = _keyDirective.firstMatch(line);
+    if (directive != null) {
+      hasKey = true;
+      return '${directive[1]}$key${directive[3]}';
+    }
+    if (_bareKeyDirective.hasMatch(line)) {
+      hasKey = true;
+      return line.replaceFirst('}', ': $key}');
+    }
+    return line;
+  });
+  return hasKey ? '$bom$updated' : _prependKey(bom, body, key);
+}
 
 String transposeChord(
   String chord,

@@ -542,6 +542,8 @@ class _WorkspaceState extends State<_Workspace> {
                       );
                     } else if (action == 'edit' && song != null) {
                       _editSong(song);
+                    } else if (action == 'key' && song != null) {
+                      _setSongKey(song);
                     } else {
                       _replaceSong(set, index);
                     }
@@ -558,6 +560,8 @@ class _WorkspaceState extends State<_Workspace> {
                         enabled: !_library.busy,
                         child: const Text('Edit song'),
                       ),
+                    if (song != null)
+                      const PopupMenuItem(value: 'key', child: Text('Set key')),
                     if (song == null)
                       const PopupMenuItem(
                         value: 'replace',
@@ -908,6 +912,83 @@ class _WorkspaceState extends State<_Workspace> {
             updated: updated,
           ),
         ),
+      ),
+    );
+  }
+
+  Future<void> _setSongKey(Song song) async {
+    final raw = _library.songText(song.id);
+    if (raw == null || _library.busy) return;
+    final sourceIdentity = _library.source.identity;
+    final suggestion = song.suggestKey(raw);
+    final form = GlobalKey<FormState>();
+    var key = suggestion ?? song.key ?? '';
+    Future<void> submit(BuildContext dialogContext) async {
+      if (!form.currentState!.validate()) return;
+      Navigator.pop(dialogContext);
+      final updated = setSourceKey(raw, key);
+      if (updated == raw) return;
+      try {
+        await _library.saveSong(
+          id: song.id,
+          sourceIdentity: sourceIdentity,
+          expected: raw,
+          updated: updated,
+        );
+      } catch (error) {
+        if (!mounted) return;
+        final message = error is LibraryException
+            ? error.message
+            : 'Could not save the song key.';
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(message)));
+      }
+    }
+
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Set key'),
+        scrollable: true,
+        content: Form(
+          key: form,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(song.title),
+              const SizedBox(height: 12),
+              TextFormField(
+                initialValue: key,
+                decoration: InputDecoration(
+                  labelText: 'Song key',
+                  helperText: suggestion == null
+                      ? 'Enter a key such as C, Bb or F#m'
+                      : 'Suggested key: $suggestion',
+                ),
+                autocorrect: false,
+                enableSuggestions: false,
+                textCapitalization: TextCapitalization.sentences,
+                textInputAction: TextInputAction.done,
+                validator: (_) => isKeyName(key)
+                    ? null
+                    : 'Enter a major or minor key, such as C or F#m.',
+                onChanged: (value) => key = value.trim(),
+                onFieldSubmitted: (_) => submit(context),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => submit(context),
+            child: const Text('Save'),
+          ),
+        ],
       ),
     );
   }

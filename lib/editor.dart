@@ -33,6 +33,8 @@ class SongEditor extends StatefulWidget {
 String _editorText(String raw) =>
     raw.replaceFirst(RegExp(r'^\uFEFF'), '').replaceAll(RegExp(r'\r\n?'), '\n');
 
+enum _ChordAction { custom, delete }
+
 class _SongEditorState extends State<SongEditor> {
   late final _original = _editorText(widget.source);
   late final _controller = ChordProEditingController(text: _original);
@@ -40,6 +42,7 @@ class _SongEditorState extends State<SongEditor> {
   bool _preview = false;
   bool _saving = false;
   String? _error;
+  Offset? _sourceTap;
 
   bool get _dirty => widget.isImport || _controller.text != _original;
 
@@ -118,16 +121,144 @@ class _SongEditorState extends State<SongEditor> {
     final selection = value.selection;
     final start = selection.isValid ? selection.start : value.text.length;
     final end = selection.isValid ? selection.end : start;
-    _controller.value = TextEditingValue(
-      text: value.text.replaceRange(
-        start,
-        end,
-        '$open${value.text.substring(start, end)}$close',
-      ),
-      selection: TextSelection.collapsed(offset: end + open.length),
+    _replaceRange(
+      start,
+      end,
+      '$open${value.text.substring(start, end)}$close',
+      caret: end + open.length,
     );
+  }
+
+  List<SourceChord> _sourceChords() =>
+      sourceChords(_controller.text).toList()
+        ..sort((a, b) => a.start.compareTo(b.start));
+
+  Set<String> _chordNames(Iterable<SourceChord> chords) => {
+    for (final chord in chords) chord.name,
+  };
+
+  void _replaceRange(int start, int end, String replacement, {int? caret}) {
+    setState(() {
+      _controller.value = TextEditingValue(
+        text: _controller.text.replaceRange(start, end, replacement),
+        selection: TextSelection.collapsed(
+          offset: caret ?? start + replacement.length,
+        ),
+      );
+    });
     _focus.requestFocus();
-    setState(() {});
+  }
+
+  void _insertChord(String name) {
+    final selection = _controller.selection;
+    final offset = selection.isValid
+        ? selection.start
+        : _controller.text.length;
+    _replaceRange(offset, offset, '[$name]');
+  }
+
+  Future<void> _editTappedChord() async {
+    final point = _sourceTap;
+    _sourceTap = null;
+    if (_saving || point == null) return;
+    final editable = _focus.context
+        ?.findAncestorStateOfType<EditableTextState>();
+    final render = editable?.renderEditable;
+    if (render == null) return;
+    final offset = render.getPositionForPoint(point).offset;
+    final local = render.globalToLocal(point);
+    final source = _controller.text;
+    final chords = _sourceChords();
+    final target = chords.where((chord) {
+      if (offset < chord.start || offset > chord.end) return false;
+      final boxes = render.getBoxesForSelection(
+        TextSelection(baseOffset: chord.start, extentOffset: chord.end),
+      );
+      return boxes.any((box) => box.toRect().contains(local));
+    }).firstOrNull;
+    if (target == null) return;
+
+    final overlay =
+        Navigator.of(context).overlay!.context.findRenderObject()! as RenderBox;
+    final anchor = overlay.globalToLocal(point);
+    final action = await showMenu<Object>(
+      context: context,
+      position: RelativeRect.fromSize(
+        Rect.fromLTWH(anchor.dx, anchor.dy, 0, 0),
+        overlay.size,
+      ),
+      items: [
+        PopupMenuItem(enabled: false, child: Text('Edit ${target.name}')),
+        for (final name in _chordNames(chords))
+          if (name != target.name)
+            PopupMenuItem(value: name, child: Text(name)),
+        const PopupMenuItem(
+          value: _ChordAction.custom,
+          child: Text('Custom chord…'),
+        ),
+        const PopupMenuItem(
+          value: _ChordAction.delete,
+          child: Text('Delete chord'),
+        ),
+      ],
+    );
+    if (!mounted || action == null) return;
+    final name = switch (action) {
+      _ChordAction.custom => await _customChord(target.name),
+      _ChordAction.delete => '',
+      String name => name,
+      _ => null,
+    };
+    if (!mounted || _saving || name == null || _controller.text != source) {
+      return;
+    }
+    final replacement = name.isEmpty
+        ? ''
+        : target.bracketed || !isChordSymbol(name)
+        ? '[$name]'
+        : name;
+    _replaceRange(target.start, target.end, replacement);
+  }
+
+  Future<String?> _customChord(String current) {
+    final form = GlobalKey<FormState>();
+    var name = current;
+    void submit(BuildContext context) {
+      if (form.currentState!.validate()) Navigator.pop(context, name);
+    }
+
+    return showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Custom chord'),
+        content: Form(
+          key: form,
+          child: TextFormField(
+            initialValue: current,
+            autofocus: true,
+            decoration: const InputDecoration(labelText: 'Chord symbol'),
+            autocorrect: false,
+            enableSuggestions: false,
+            onChanged: (value) => name = value.trim(),
+            onFieldSubmitted: (_) => submit(context),
+            validator: (value) =>
+                name.isEmpty || name.contains(RegExp(r'[\[\]\r\n]'))
+                ? 'Enter a chord symbol without brackets.'
+                : null,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => submit(context),
+            child: const Text('Replace'),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -215,7 +346,10 @@ class _SongEditorState extends State<SongEditor> {
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
                                   Expanded(
-                                    child: _sourcePane(compact: compact),
+                                    child: _sourcePane(
+                                      compact,
+                                      showChords: constraints.maxHeight >= 72,
+                                    ),
                                   ),
                                   const SizedBox(width: 14),
                                   Expanded(child: _previewPane()),
@@ -223,7 +357,10 @@ class _SongEditorState extends State<SongEditor> {
                               )
                             : _preview
                             ? _previewPane()
-                            : _sourcePane(compact: compact),
+                            : _sourcePane(
+                                compact,
+                                showChords: constraints.maxHeight >= 72,
+                              ),
                       ),
                     ),
                   ],
@@ -236,7 +373,30 @@ class _SongEditorState extends State<SongEditor> {
     ),
   );
 
-  Widget _sourcePane({required bool compact}) => Column(
+  Widget _chordTray() {
+    final names = _chordNames(_sourceChords());
+    if (names.isEmpty) return const SizedBox.shrink();
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          for (final name in names)
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: Tooltip(
+                message: 'Insert $name',
+                child: ActionChip(
+                  onPressed: _saving ? null : () => _insertChord(name),
+                  label: Text(name),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _sourcePane(bool compact, {required bool showChords}) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       if (!compact)
@@ -288,28 +448,34 @@ class _SongEditorState extends State<SongEditor> {
               ),
           ],
         ),
+      if (showChords) _chordTray(),
       Expanded(
-        child: TextField(
-          controller: _controller,
-          focusNode: _focus,
-          readOnly: _saving,
-          onChanged: (_) => setState(() {}),
-          keyboardType: TextInputType.multiline,
-          autocorrect: false,
-          enableSuggestions: false,
-          smartDashesType: SmartDashesType.disabled,
-          smartQuotesType: SmartQuotesType.disabled,
-          expands: true,
-          maxLines: null,
-          textAlignVertical: TextAlignVertical.top,
-          style: const TextStyle(
-            fontFamily: 'monospace',
-            fontSize: 15,
-            height: 1.5,
-          ),
-          decoration: const InputDecoration(
-            hintText: '{title: Song title}\n[C]Lyrics',
-            contentPadding: EdgeInsets.all(14),
+        child: Listener(
+          onPointerDown: (event) => _sourceTap = event.position,
+          child: TextField(
+            controller: _controller,
+            focusNode: _focus,
+            readOnly: _saving,
+            onChanged: (_) => setState(() {}),
+            onTapAlwaysCalled: true,
+            onTap: _editTappedChord,
+            keyboardType: TextInputType.multiline,
+            autocorrect: false,
+            enableSuggestions: false,
+            smartDashesType: SmartDashesType.disabled,
+            smartQuotesType: SmartQuotesType.disabled,
+            expands: true,
+            maxLines: null,
+            textAlignVertical: TextAlignVertical.top,
+            style: const TextStyle(
+              fontFamily: 'monospace',
+              fontSize: 15,
+              height: 1.5,
+            ),
+            decoration: const InputDecoration(
+              hintText: '{title: Song title}\n[C]Lyrics',
+              contentPadding: EdgeInsets.all(14),
+            ),
           ),
         ),
       ),

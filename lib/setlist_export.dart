@@ -200,27 +200,30 @@ List<pw.Widget> _printLine(
     final runs = <({String text, double x, bool chord})>[];
     var lyricX = 0.0;
     var chordEdge = 0.0;
-    var start = 0;
     void lyrics(String value) {
       if (value.isEmpty) return;
       runs.add((text: value, x: lyricX, chord: false));
       lyricX += font.stringMetrics(value).advanceWidth * lyricSize;
     }
 
-    if (!fixed) {
-      for (final match in chordMarker.allMatches(text)) {
-        lyrics(text.substring(start, match.start));
-        final chord = formatChord(match[1]!.trim());
-        if (chord.isNotEmpty) {
-          lyricX = math.max(lyricX, chordEdge);
-          runs.add((text: chord, x: lyricX, chord: true));
+    if (fixed) {
+      lyrics(text);
+    } else {
+      for (final run in chordedLyrics(text)) {
+        if (run.chords.isNotEmpty) lyricX = math.max(lyricX, chordEdge);
+        for (final marker in run.chords) {
+          final chord = formatChord(marker.name.trim());
+          if (chord.isEmpty) continue;
+          final prefix = run.text.substring(0, marker.offset);
+          final offset = font.stringMetrics(prefix).advanceWidth * lyricSize;
+          final x = math.max(lyricX + offset, chordEdge);
+          runs.add((text: chord, x: x, chord: true));
           chordEdge =
-              lyricX + font.stringMetrics(chord).advanceWidth * chordSize + 4;
+              x + font.stringMetrics(chord).advanceWidth * chordSize + 4;
         }
-        start = match.end;
+        lyrics(run.text);
       }
     }
-    lyrics(text.substring(start));
     return (
       width: math.max(lyricX, chordEdge),
       chords: chordEdge > 0,

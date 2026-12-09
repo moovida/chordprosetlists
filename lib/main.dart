@@ -96,7 +96,15 @@ class _WorkspaceState extends State<_Workspace> {
     builder: (context, _) => LayoutBuilder(
       builder: (context, constraints) {
         final wide = constraints.maxWidth >= 850;
+        final selected = _selected;
         return Scaffold(
+          floatingActionButton: selected == null
+              ? null
+              : FloatingActionButton(
+                  tooltip: 'Add songs',
+                  onPressed: _library.busy ? null : () => _pickSongs(selected),
+                  child: const Icon(Icons.add),
+                ),
           body: SafeArea(
             bottom: false,
             child: Row(
@@ -122,7 +130,7 @@ class _WorkspaceState extends State<_Workspace> {
                         onBack: _selected == null
                             ? null
                             : () => _navigate(_View.sets),
-                        source: _library.source.label,
+                        source: _library.source.locationLabel,
                         busy: _library.busy,
                         onSource: _showSources,
                         appearance: _library.appearance.value,
@@ -450,7 +458,7 @@ class _WorkspaceState extends State<_Workspace> {
       absorbing: _library.busy,
       child: ReorderableListView.builder(
         key: ValueKey(set.id),
-        padding: padding,
+        padding: set.entries.isEmpty ? padding : padding.copyWith(bottom: 88),
         buildDefaultDragHandles: false,
         header: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -953,7 +961,13 @@ class _WorkspaceState extends State<_Workspace> {
             : null,
         confirmButtonText: 'Use this folder',
       );
-      if (folder != null && mounted) await _library.useFolder(folder);
+      if (folder == null || !mounted) return;
+      await _library.useFolder(folder);
+      if (mounted &&
+          _selected != null &&
+          !_library.orderedSetlists.contains(_selected)) {
+        _navigate(_View.sets);
+      }
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -973,9 +987,7 @@ class _WorkspaceState extends State<_Workspace> {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 6),
             child: Text(
-              _library.source.kind == 'demo'
-                  ? 'Demo library'
-                  : _library.source.path,
+              _library.source.locationLabel,
               style: TextStyle(color: context.palette.muted),
             ),
           ),
@@ -1228,39 +1240,40 @@ class _TopBar extends StatelessWidget {
           const SizedBox(width: 9),
         ],
         Expanded(
-          child: Text(
-            wide
-                ? title
-                : onBack == null
-                ? 'chordprosetlists'
-                : title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                wide || onBack != null ? title : 'chordprosetlists',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 16,
+                ),
+              ),
+              Tooltip(
+                message: source,
+                excludeFromSemantics: true,
+                child: Text(
+                  source,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodySmall
+                      ?.copyWith(color: context.palette.muted),
+                ),
+              ),
+            ],
           ),
         ),
-        if (wide)
-          TextButton.icon(
-            onPressed: busy ? null : onSource,
-            icon: Icon(
-              Library.desktop ? Icons.folder_outlined : Icons.cloud_outlined,
-              size: 18,
-            ),
-            label: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 220),
-              child: Text(source, maxLines: 1, overflow: TextOverflow.ellipsis),
-            ),
-          )
-        else
-          IconButton(
-            tooltip: 'Library sources',
-            onPressed: busy ? null : onSource,
-            icon: Icon(
-              Library.desktop
-                  ? Icons.folder_open_outlined
-                  : Icons.cloud_outlined,
-            ),
+        IconButton(
+          tooltip: 'Library sources',
+          onPressed: busy ? null : onSource,
+          icon: Icon(
+            Library.desktop ? Icons.folder_open_outlined : Icons.cloud_outlined,
           ),
+        ),
         PopupMenuButton<Object>(
           tooltip: 'Appearance',
           enabled: !busy,

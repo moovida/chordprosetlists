@@ -300,31 +300,47 @@ class _Geometry {
             line,
           );
         }
-        final hasLyrics = line.text
-            .replaceAll(chordMarker, '')
-            .trim()
-            .isNotEmpty;
-        final lyricsY = comment || !hasLyrics ? 0.0 : 23.0;
+        final runs = chordedLyrics(line.text);
+        final hasLyrics = runs.any((run) => run.text.trim().isNotEmpty);
+        final inline =
+            comment &&
+            runs.every((run) => run.chords.every((chord) => chord.offset == 0));
+        final lyricsY = inline || !hasLyrics ? 0.0 : 23.0;
         var x = 0.0;
         var chordEdge = 0.0;
-        var start = 0;
-        for (final match in matches) {
-          if (match.start > start) {
-            add(
-              line.text.substring(start, match.start),
-              lyricStyle,
-              x,
-              lyricsY,
+        for (final run in runs) {
+          if (run.chords.isNotEmpty) x = math.max(x, chordEdge);
+          final lyric = inline || run.text.isEmpty
+              ? null
+              : _Glyph(run.text, lyricStyle, direction, x, lyricsY);
+          for (final chord in run.chords) {
+            final offset = chord.offset == 0
+                ? 0.0
+                : lyric!.painter
+                      .getOffsetForCaret(
+                        TextPosition(offset: chord.offset),
+                        Rect.zero,
+                      )
+                      .dx;
+            final glyph = _Glyph(
+              formatChord(chord.name),
+              chordStyle,
+              direction,
+              math.max(x + offset, chordEdge),
+              0,
             );
-            x = blocks.last.right;
+            blocks.add(glyph);
+            chordEdge = glyph.right + 8;
           }
-          final chordX = math.max(x, chordEdge);
-          add(formatChord(match[1]!), chordStyle, chordX, 0);
-          chordEdge = blocks.last.right + 8;
-          x = comment ? chordEdge : chordX;
-          start = match.end;
+          if (inline) {
+            if (run.chords.isNotEmpty) x = chordEdge;
+            add(run.text, lyricStyle, x, lyricsY);
+            if (run.text.isNotEmpty) x = blocks.last.right;
+          } else if (lyric != null) {
+            blocks.add(lyric);
+            x = lyric.right;
+          }
         }
-        add(line.text.substring(start), lyricStyle, x, lyricsY);
         final height = hasLyrics ? (chorusComment ? 34 : 30) : 26;
         return _Row(blocks, lyricsY + height, line);
     }

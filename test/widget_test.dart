@@ -192,6 +192,59 @@ e|---|
   });
 
   test(
+    'shows local playlists from the active folder after reopening',
+    () async {
+      final workspace = await Directory.systemTemp.createTemp(
+        'chordprosetlists-folders-',
+      );
+      addTearDown(() => workspace.delete(recursive: true));
+      final first = await Directory('${workspace.path}/first').create();
+      final second = await Directory('${workspace.path}/second').create();
+      final data = await Directory('${workspace.path}/data').create();
+      final firstFile = File('${first.path}/Concert.lst');
+      final secondFile = File('${second.path}/Concert.lst');
+      const firstText = 'Concert\nOpener\nCloser\n';
+      const secondText = 'Concert\nCloser\nOpener\n';
+      await firstFile.writeAsString(firstText);
+      await secondFile.writeAsString(secondText);
+      await File('${second.path}/Encore.lst')
+          .writeAsString('Concert\nEncore\n');
+
+      final storage = SetlistStorage(data);
+      final library = Library(storage: storage)..busy = false;
+      await library.useFolder(first.path);
+      final firstSet = library.orderedSetlists.single;
+      final shared = await library.create('Shared set');
+      await library.useFolder(second.path);
+      final secondSets = library.orderedSetlists
+          .where((set) => set.name == 'Concert')
+          .toList();
+      expect(
+        secondSets.map((set) => set.entries.first.label),
+        unorderedEquals(['Closer', 'Encore']),
+      );
+      expect(library.orderedSetlists, contains(shared));
+      expect(library.orderedSetlists, isNot(contains(firstSet)));
+      await library.reverseSetlistOrder();
+
+      final reopened = Library(storage: storage);
+      await reopened.initialize();
+      expect(
+        reopened.orderedSetlists.map((set) => set.id),
+        unorderedEquals([shared.id, ...secondSets.map((set) => set.id)]),
+      );
+      await reopened.useFolder(first.path);
+      expect(
+        reopened.orderedSetlists.map((set) => set.id),
+        unorderedEquals([firstSet.id, shared.id]),
+      );
+      expect(reopened.orderedSetlists.first.entries.first.label, 'Opener');
+      expect(await firstFile.readAsString(), firstText);
+      expect(await secondFile.readAsString(), secondText);
+    },
+  );
+
+  test(
     'relinks an existing playlist and writes song moves to the original file',
     () async {
       final workspace = await Directory.systemTemp.createTemp(
@@ -587,6 +640,14 @@ Bridge:
     );
   });
 
+  testWidgets('keeps lyrics joined across consecutive mid-word chords', (
+    tester,
+  ) async {
+    final song = Song.parse('word.pro', '[Cmaj7]Hal[G/B][Am7]lelu[D7]jah');
+    final rows = await _fitRows(tester, song, fit: false);
+    expect(rows.single.properties.label, 'Cmaj7 G/B Am7 D7 Hallelujah');
+  });
+
   testWidgets(
     'keeps setlist actions and the song picker usable on a small phone',
     (tester) async {
@@ -658,6 +719,39 @@ Bridge:
     },
   );
 
+  testWidgets('adds a song from the bottom of a long setlist', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final song = Song.parse('morning.pro', '{title: Morning}\n[C]Daybreak');
+    final added = Song.parse('evening.pro', '{title: Evening}\n[G]Nightfall');
+    final set = Setlist('long', 'Long setlist', [
+      for (var index = 0; index < 25; index++) SetSong(song.id, song.title),
+    ]);
+    final library = _PreviewLibrary([song, added])..sets.add(set);
+    await tester.pumpWidget(ChordProSetlistsApp(library: library));
+    await tester.tap(find.text('Setlists'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(set.name));
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(find.text('25'), 240);
+    expect(find.text('Add songs').hitTestable(), findsNothing);
+    await tester.tap(find.byTooltip('Add songs'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(added.title));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add 1'));
+    await tester.pumpAndSettle();
+
+    expect(set.entries, hasLength(26));
+    expect(set.entries.last.songId, added.id);
+    expect(find.text('Add songs').hitTestable(), findsNothing);
+    expect(find.byTooltip('Add songs').hitTestable(), findsOneWidget);
+  });
+
   testWidgets(
     'desktop playback keeps Back, title, and key in one windowed overlay',
     (tester) async {
@@ -724,14 +818,18 @@ Bridge:
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
-    final library = _PreviewLibrary([]);
+    const folder = '/music/active/SongBook';
+    final library = _PreviewLibrary([])
+      ..source = const SongSource('local', folder, {});
     library.sets.add(Setlist('test', 'Soundcheck', []));
     await tester.pumpWidget(ChordProSetlistsApp(library: library));
     await tester.pumpAndSettle();
+    expect(find.text(folder).hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.tap(find.text('Soundcheck'));
     await tester.pumpAndSettle();
     expect(find.text('Playing order'), findsOneWidget);
+    expect(find.text(folder).hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -1093,6 +1191,76 @@ Bridge:
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('inserts and edits individual chords in the chart source', (
+    tester,
+  ) async {
+    const raw = '{title: Draft [Dm]}\n# [A]\n[C]Hel[G]lo [C]again';
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SongEditor(
+          song: Song.parse('draft.pro', raw),
+          source: raw,
+          destination: 'draft.pro',
+          save: (value) async => Song.parse('draft.pro', value),
+        ),
+      ),
+    );
+    final field = find.byType(EditableText);
+    final editable = tester.state<EditableTextState>(field);
+    final controller = editable.widget.controller;
+    Finder chip(String name) => find.widgetWithText(ActionChip, name);
+
+    Future<void> tapChord(String marker, {bool last = false}) async {
+      final start = last
+          ? controller.text.lastIndexOf(marker)
+          : controller.text.indexOf(marker);
+      final render = editable.renderEditable;
+      final rect = render
+          .getBoxesForSelection(
+            TextSelection(
+              baseOffset: start,
+              extentOffset: start + marker.length,
+            ),
+          )
+          .single
+          .toRect();
+      await tester.tapAt(render.localToGlobal(rect.center));
+      await tester.pumpAndSettle();
+    }
+
+    expect(find.byType(ActionChip), findsNWidgets(2));
+    await tapChord('[Dm]');
+    expect(find.byType(PopupMenuItem<Object>), findsNothing);
+    controller.selection = TextSelection.collapsed(offset: raw.indexOf('lo'));
+    await tester.tap(chip('G'));
+    await tester.pumpAndSettle();
+    expect(controller.text, contains('[C]Hel[G][G]lo [C]again'));
+
+    await tapChord('[G]');
+    final menu = find.byType(PopupMenuItem<Object>);
+    await tester.tap(find.descendant(of: menu, matching: find.text('C')));
+    await tester.pumpAndSettle();
+    expect(controller.text, contains('[C]Hel[C][G]lo [C]again'));
+
+    await tapChord('[G]');
+    await tester.tap(find.text('Custom chord…'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField), 'F#m7/A');
+    await tester.tap(find.text('Replace'));
+    await tester.pumpAndSettle();
+    expect(controller.text, contains('[C]Hel[C][F#m7/A]lo [C]again'));
+    expect(chip('F#m7/A'), findsOneWidget);
+    expect(chip('G'), findsNothing);
+
+    await tapChord('[C]', last: true);
+    await tester.tap(find.text('Delete chord'));
+    await tester.pumpAndSettle();
+    expect(
+      controller.text,
+      '{title: Draft [Dm]}\n# [A]\n[C]Hel[C][F#m7/A]lo again',
+    );
+  });
 
   const sampleFolder = String.fromEnvironment('CHORDPROSETLISTS_SAMPLE_FOLDER');
   testWidgets('balances You Got It and Tequila Sunrise on a desktop display', (

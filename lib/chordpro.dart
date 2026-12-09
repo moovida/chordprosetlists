@@ -179,7 +179,6 @@ class Song {
     var chorus = false;
     var fixed = false;
     var blankRows = 0;
-    final directive = RegExp(r'^\{\s*([^:}\s]+)\s*(?::\s*(.*?))?\s*\}$');
     final lastChorus = <SheetLine>[];
     void addLine(SheetLine line) {
       lines.add(line);
@@ -222,7 +221,7 @@ class Song {
       }
       addBlankRows();
       if (trimmed.startsWith('#')) continue;
-      final match = directive.firstMatch(trimmed);
+      final match = _directive.firstMatch(trimmed);
       if (match != null) {
         final value = match[2] ?? '';
         switch (match[1]!.toLowerCase()) {
@@ -426,6 +425,7 @@ final _genericSection = RegExp(
 );
 final _sourceLine = RegExp(r'[^\r\n]+');
 final _sourceNewline = RegExp(r'\r\n|\n|\r');
+final _directive = RegExp(r'^\{\s*([^:}\s]+)\s*(?::\s*(.*?))?\s*\}$');
 final _sourceDirective = RegExp(r'^\s*\{\s*([^:}\s]+)');
 final _keyDirective = RegExp(
   r'^(\s*\{\s*key\s*:\s*)([^}]*?)(\s*\}\s*)$',
@@ -434,6 +434,117 @@ final _keyDirective = RegExp(
 final _gridToken = RegExp(r'\[[^\[\]]+\]|([\s|])([^|\s\[\]]+)(?=[\s|]|$)');
 final _germanH = RegExp(r'\[H(?:[m#b♯♭0-9+°øΔ/]|\])|/H(?:[b#♯♭/]|\])');
 final chordMarker = RegExp(r'\[([^\[\]]+)\]');
+
+final _chordWhitespace = RegExp(r'\s');
+
+/// Chords keep their original lyric offsets, but only move lyrics at a word
+/// boundary when extra space is needed.
+List<({String text, List<({String name, int offset})> chords})> chordedLyrics(
+  String source,
+) {
+  final lyrics = source.replaceAll(chordMarker, '');
+  final anchors = <int, List<({String name, int offset})>>{};
+  var removed = 0;
+  for (final match in chordMarker.allMatches(source)) {
+    final offset = match.start - removed;
+    var anchor = offset;
+    if (offset < lyrics.length && !_chordWhitespace.hasMatch(lyrics[offset])) {
+      while (anchor > 0 && !_chordWhitespace.hasMatch(lyrics[anchor - 1])) {
+        anchor--;
+      }
+    }
+    (anchors[anchor] ??= []).add((name: match[1]!, offset: offset - anchor));
+    removed += match.end - match.start;
+  }
+  final starts = {0, ...anchors.keys}.toList();
+  return [
+    for (var index = 0; index < starts.length; index++)
+      (
+        text: lyrics.substring(
+          starts[index],
+          index + 1 < starts.length ? starts[index + 1] : lyrics.length,
+        ),
+        chords: anchors[starts[index]] ?? const [],
+      ),
+  ];
+}
+
+typedef SourceChord = ({String name, int start, int end, bool bracketed});
+
+Iterable<SourceChord> sourceChords(String source) sync* {
+  var inTab = false;
+  var inGrid = false;
+  for (final lineMatch in _sourceLine.allMatches(source)) {
+    final line = lineMatch[0]!;
+    final trimmed = line.trim();
+    if (trimmed.startsWith('#')) continue;
+    final directive = _directive.firstMatch(trimmed)?[1]?.toLowerCase();
+    switch (directive) {
+      case 'start_of_tab':
+      case 'sot':
+        inTab = true;
+        continue;
+      case 'end_of_tab':
+      case 'eot':
+        inTab = false;
+        continue;
+      case 'start_of_grid':
+      case 'sog':
+        inGrid = true;
+        continue;
+      case 'end_of_grid':
+      case 'eog':
+        inGrid = false;
+        continue;
+      case 'inline':
+      case 'c':
+      case 'ci':
+      case 'cb':
+      case 'comment':
+      case 'comment_italic':
+      case 'comment_box':
+        break;
+      case null:
+        if (inTab) continue;
+        final marker = chordMarker.firstMatch(trimmed);
+        if (!inGrid &&
+            marker != null &&
+            marker[0] == trimmed &&
+            _genericSection.hasMatch(marker[1]!.trim())) {
+          continue;
+        }
+      default:
+        continue;
+    }
+
+    final firstBar = line.indexOf('|');
+    final lastBar = line.lastIndexOf('|');
+    if (directive == null && inGrid && firstBar >= 0 && firstBar < lastBar) {
+      for (final token in _gridToken.allMatches(
+        line.substring(firstBar, lastBar),
+      )) {
+        final name = token[2];
+        if (name == null || !isChordSymbol(name)) continue;
+        yield (
+          name: name,
+          start: lineMatch.start + firstBar + token.start + 1,
+          end: lineMatch.start + firstBar + token.end,
+          bracketed: false,
+        );
+      }
+    }
+    for (final marker in chordMarker.allMatches(line)) {
+      final name = marker[1]!.trim();
+      if (name.isEmpty) continue;
+      yield (
+        name: name,
+        start: lineMatch.start + marker.start,
+        end: lineMatch.start + marker.end,
+        bracketed: true,
+      );
+    }
+  }
+}
 
 int? pitchOf(String? value, {bool german = false}) {
   final match = value == null ? null : _note.firstMatch(value);

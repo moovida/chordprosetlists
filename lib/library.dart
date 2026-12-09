@@ -178,6 +178,13 @@ class SongSource {
   bool get isDropbox => kind == 'dropbox';
   String get identity =>
       '$kind:$account:${isDropbox ? path.toLowerCase() : path}';
+  String get locationLabel => switch (kind) {
+    'local' => path,
+    'cloud' => 'pCloud · $path',
+    'dropbox' => 'Dropbox · $path',
+    _ => label,
+  };
+
   String get label => switch (kind) {
     'local' =>
       path
@@ -597,9 +604,10 @@ class Library extends ChangeNotifier {
       if (resetKeyOffsets) {
         var changed = songShifts.remove(_songKey(id)) != null;
         for (final set in sets) {
-          if (!set.entries.any(
-            (entry) => entry.songId == id && entry.shift != 0,
-          )) {
+          if (!_isSetlistAvailable(set) ||
+              !set.entries.any(
+                (entry) => entry.songId == id && entry.shift != 0,
+              )) {
             continue;
           }
           set.entries = [
@@ -638,11 +646,22 @@ class Library extends ChangeNotifier {
 
   bool get newestSetlistsFirst => _newestSetlistsFirst;
 
+  bool _isSetlistAvailable(Setlist set) {
+    final file = set._file;
+    if (file == null) return true;
+    if (isDropboxSet(set)) return file.root == source.identity;
+
+    // Imported and app-created playlists in a song folder are tracked by
+    // source. Playlists written to the app's offline storage are shared.
+    final folderImport = 'local::${file.root}/${file.path}';
+    return !_imports.contains(folderImport) ||
+        (source.kind == 'local' && file.root == source.path);
+  }
+
   List<Setlist> get orderedSetlists {
     final dated = [
       for (final set in sets)
-        if (!isDropboxSet(set) || set._file!.root == source.identity)
-          (set: set, date: set._dateKey),
+        if (_isSetlistAvailable(set)) (set: set, date: set._dateKey),
     ];
     dated.sort((left, right) {
       final order = switch ((left.date, right.date)) {

@@ -4,6 +4,7 @@ import 'package:chordprosetlists/chordpro.dart';
 import 'package:chordprosetlists/editor.dart';
 import 'package:chordprosetlists/library.dart';
 import 'package:chordprosetlists/main.dart';
+import 'package:chordprosetlists/performance.dart';
 import 'package:chordprosetlists/sheet.dart';
 import 'package:chordprosetlists/theme.dart';
 import 'package:flutter/material.dart';
@@ -946,6 +947,70 @@ Bridge:
     expect(find.text('F#m'), findsOneWidget);
     expect(library.resolve(entry)?.key, 'F#m');
     expect(chart.readAsStringSync(), '{key: F#m}\r\n$body');
+  });
+
+  testWidgets('centers and highlights the current song in the picker', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final items = List.generate(40, (index) {
+      final artist = index.isEven ? '\n{st: Demo Artist}' : '';
+      final song = Song.parse(
+        'track-$index.pro',
+        '{t: Track ${index + 1}}$artist\n[C]Lyrics',
+      );
+      return PerformanceItem(song, song.title, 0);
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Performance(
+          items: items,
+          start: 19,
+          onSaveKey: (_, _) async => throw UnimplementedError(),
+          onEdit: (_) async => null,
+        ),
+      ),
+    );
+
+    await tester.tap(find.byType(PageView));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Next song'));
+    await tester.pumpAndSettle();
+    final counter = find.text('Song 21 of 40');
+    await tester.tap(counter);
+    await tester.pumpAndSettle();
+
+    final sheet = find.byType(BottomSheet);
+    final selected = find.descendant(
+      of: sheet,
+      matching: find.byWidgetPredicate(
+        (widget) => widget is ListTile && widget.selected,
+      ),
+    );
+    final scrollable = find.descendant(
+      of: sheet,
+      matching: find.byType(Scrollable),
+    );
+    expect(
+      find.descendant(of: selected, matching: find.text('Track 21')),
+      findsOneWidget,
+    );
+    expect(
+      tester.getCenter(selected).dy,
+      closeTo(tester.getCenter(scrollable).dy, 1),
+    );
+    expect(
+      tester.widget<ListTile>(selected).selectedTileColor,
+      AppPalette.light.selection,
+    );
+
+    final next = find.descendant(of: sheet, matching: find.text('Track 22'));
+    await tester.tap(next);
+    await tester.pumpAndSettle();
+    expect(find.text('Song 22 of 40'), findsOneWidget);
   });
 
   testWidgets('swipes through a setlist and saves its song key on a phone', (

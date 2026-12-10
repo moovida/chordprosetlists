@@ -411,30 +411,47 @@ class _PerformanceState extends State<Performance> {
   }
 
   Future<void> _jumpMenu() async {
-    final to = await showModalBottomSheet<int>(
+    final currentIndex = _index;
+    final currentSong = GlobalKey();
+    final selection = showModalBottomSheet<int>(
       context: context,
       showDragHandle: true,
       builder: (context) => SafeArea(
-        child: ListView.builder(
-          itemCount: _items.length,
-          itemBuilder: (context, index) {
-            final item = _items[index];
-            return ListTile(
-              selected: index == _index,
-              leading: Text(
-                '${index + 1}',
-                style: TextStyle(color: context.palette.muted),
+        child: SizedBox.expand(
+          child: SingleChildScrollView(
+            child: Material(
+              type: MaterialType.transparency,
+              child: Column(
+                children: [
+                  for (final (index, item) in _items.indexed)
+                    ListTile(
+                      key: index == currentIndex ? currentSong : null,
+                      selected: index == currentIndex,
+                      selectedTileColor: context.palette.selection,
+                      leading: Text(
+                        '${index + 1}',
+                        style: TextStyle(color: context.palette.muted),
+                      ),
+                      title: Text(item.song?.title ?? item.label),
+                      subtitle: item.song?.artist.isNotEmpty ?? false
+                          ? Text(item.song!.artist)
+                          : null,
+                      onTap: () => Navigator.pop(context, index),
+                    ),
+                ],
               ),
-              title: Text(item.song?.title ?? item.label),
-              subtitle: item.song?.artist.isNotEmpty ?? false
-                  ? Text(item.song!.artist)
-                  : null,
-              onTap: () => Navigator.pop(context, index),
-            );
-          },
+            ),
+          ),
         ),
       ),
     );
+    // Center the row using its laid-out height, including any artist text.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (currentSong.currentContext case final rowContext?) {
+        Scrollable.ensureVisible(rowContext, alignment: .5);
+      }
+    });
+    final to = await selection;
     if (to != null && mounted) _go(to, jump: true);
   }
 

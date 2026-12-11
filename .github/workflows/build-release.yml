@@ -1,0 +1,157 @@
+name: Build and publish mobile release
+
+on:
+  push:
+    tags:
+      - '**'
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    name: Build Android APK
+    if: ${{ github.event.created }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the tagged commit
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.4'
+
+      - name: Install Android SDK packages
+        run: >-
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install
+          "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+
+      - name: Build the release APK
+        run: ./build_apk.sh "$GITHUB_REF_NAME"
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: chordprosetlists-apk
+          path: chordprosetlists_*.apk
+          if-no-files-found: error
+          overwrite: true
+
+  ios:
+    name: Build iOS IPA
+    if: ${{ github.event.created }}
+    runs-on: macos-26
+    outputs:
+      filename: ${{ steps.package.outputs.filename }}
+    steps:
+      - name: Check out the tagged commit
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.4'
+
+      - name: Build the unsigned iOS app
+        shell: bash
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          flutter_args=(ios --release --no-codesign --build-number "$GITHUB_RUN_NUMBER")
+          if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            flutter_args+=(--build-name "$version")
+          fi
+          flutter build "${flutter_args[@]}"
+
+      - name: Package the IPA
+        id: package
+        shell: bash
+        working-directory: build/ios/iphoneos
+        run: |
+          export LC_ALL=C
+          version=${GITHUB_REF_NAME//[^a-zA-Z0-9._+-]/-}
+          filename="chordprosetlists_${version}.ipa"
+          mkdir -p Payload ../ipa
+          cp -R Runner.app Payload/
+          zip -qry "../ipa/$filename" Payload
+          printf 'filename=%s\n' "$filename" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the IPA
+        uses: actions/upload-artifact@v7
+        with:
+          path: build/ios/ipa/${{ steps.package.outputs.filename }}
+          archive: false
+          if-no-files-found: error
+          overwrite: true
+
+  release:
+    name: Publish GitHub release
+    needs: [android, ios]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency: release-${{ github.ref }}
+    steps:
+      - name: Download the APK
+        uses: actions/download-artifact@v8
+        with:
+          name: chordprosetlists-apk
+          path: release-assets
+
+      - name: Download the IPA
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.ios.outputs.filename }}
+          path: release-assets
+          skip-decompress: true
+
+      - name: Publish both builds
+        shell: bash
+        working-directory: release-assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          IPA_NAME: ${{ needs.ios.outputs.filename }}
+        run: |
+          shopt -s nullglob
+          apks=(chordprosetlists_*.apk)
+          if [[ ${#apks[@]} -ne 1 || ! -s ${apks[0]:-} || ! -s "$IPA_NAME" ]]; then
+            echo "::error::Expected one APK and one IPA before publishing."
+            exit 1
+          fi
+
+          apk_name="${IPA_NAME%.ipa}.apk"
+          if [[ "${apks[0]}" != "$apk_name" ]]; then
+            mv -- "${apks[0]}" "$apk_name"
+          fi
+          assets=("$apk_name" "$IPA_NAME")
+          tag="$GITHUB_REF_NAME"
+
+          if ! release=$(gh release view --json assets,isDraft -- "$tag"); then
+            gh release create --verify-tag --generate-notes -- "$tag" "${assets[@]}"
+            exit 0
+          fi
+
+          uploaded=$(jq -r '.assets[] | select(.state == "uploaded") | .name' <<< "$release")
+          for asset in "${assets[@]}"; do
+            if ! grep -Fxq -- "$asset" <<< "$uploaded"; then
+              # An interrupted upload can leave an incomplete asset with this name.
+              gh release upload --clobber -- "$tag" "$asset"
+            fi
+          done
+
+          if [[ $(jq -r '.isDraft' <<< "$release") == true ]]; then
+            gh release edit --verify-tag --draft=false -- "$tag"
+          fi

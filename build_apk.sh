@@ -3,7 +3,9 @@ set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
-if ! tag=$(git describe --tags --abbrev=0 2>/dev/null); then
+if [[ $# -gt 0 ]]; then
+  tag=$1
+elif ! tag=$(git describe --tags --abbrev=0 2>/dev/null); then
   printf 'No Git tag found for this checkout. Fetch the release tags before building.\n' >&2
   exit 1
 fi

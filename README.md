@@ -34,6 +34,12 @@ env -u GSETTINGS_SCHEMA_DIR -u GTK_PATH XDG_DATA_DIRS=/usr/local/share:/usr/shar
 
 Use `flutter run -d <device-id>` to install on a connected device. iPad builds require macOS, Xcode, and Apple signing. For an Android test APK, run `flutter build apk --debug`.
 
+Push a new Git tag to GitHub to build both apps. After both builds succeed, GitHub Actions publishes the tag's release with generated notes. For tag `1.2.3`, download `chordprosetlists_1.2.3.apk` or `chordprosetlists_1.2.3.ipa` from **Releases → Assets**.
+
+### SideStore on iPad
+
+Save the release's IPA to Files on your iPad. In SideStore, open **My Apps**, tap **+**, and select the IPA. SideStore signs the app during installation, so the GitHub workflow needs no Apple signing credentials. [SideStore docs](https://docs.sidestore.io/docs/troubleshooting/common-issues.html)
+
 ### Dropbox
 
 1. In the [Dropbox App Console](https://www.dropbox.com/developers/apps/create), create a **Scoped access** app. Choose **App folder** for a dedicated library folder under `Apps` in your Dropbox, or **Full Dropbox** to use an existing folder. Development status lets you link your own account.

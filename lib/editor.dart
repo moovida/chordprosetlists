@@ -129,6 +129,36 @@ class _SongEditorState extends State<SongEditor> {
     );
   }
 
+  /// Wraps the lines touched by the selection (or the caret's line) in a
+  /// `{start_of_<section>}` / `{end_of_<section>}` block.
+  void _wrapSection(String section) {
+    final value = _controller.value;
+    final text = value.text;
+    final selection = value.selection;
+    var start = selection.isValid ? selection.start : text.length;
+    var end = selection.isValid ? selection.end : start;
+    // A selection ending at the start of a line does not include that line.
+    if (end > start && text[end - 1] == '\n') end--;
+    start = start == 0 ? 0 : text.lastIndexOf('\n', start - 1) + 1;
+    final lineEnd = text.indexOf('\n', end);
+    end = lineEnd == -1 ? text.length : lineEnd;
+    final body = text.substring(start, end);
+    final open = '{start_of_$section}\n';
+    final block = '$open$body\n{end_of_$section}';
+    setState(() {
+      _controller.value = TextEditingValue(
+        text: text.replaceRange(start, end, block),
+        selection: body.trim().isEmpty
+            ? TextSelection.collapsed(offset: start + open.length)
+            : TextSelection(
+                baseOffset: start,
+                extentOffset: start + block.length,
+              ),
+      );
+    });
+    _focus.requestFocus();
+  }
+
   List<SourceChord> _sourceChords() =>
       sourceChords(_controller.text).toList()
         ..sort((a, b) => a.start.compareTo(b.start));
@@ -411,6 +441,20 @@ class _SongEditorState extends State<SongEditor> {
               onPressed: _saving ? null : () => _insert('{', '}'),
               child: const Text('Insert directive'),
             ),
+            Tooltip(
+              message: 'Mark the selected lines as chorus',
+              child: TextButton(
+                onPressed: _saving ? null : () => _wrapSection('chorus'),
+                child: const Text('Chorus'),
+              ),
+            ),
+            Tooltip(
+              message: 'Mark the selected lines as bridge',
+              child: TextButton(
+                onPressed: _saving ? null : () => _wrapSection('bridge'),
+                child: const Text('Bridge'),
+              ),
+            ),
             if (widget.downloaded case final downloaded?)
               TextButton(
                 onPressed:
@@ -515,6 +559,7 @@ class _SongEditorState extends State<SongEditor> {
                 notation: widget.notation,
                 shift: 0,
                 showChords: true,
+                showTabs: true,
                 fit: false,
                 zoom: .9,
               ),

@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'chordpro.dart';
 import 'dropbox.dart';
+import 'theme.dart' show SectionStyles;
 
 class SetSong {
   const SetSong(this.songId, this.label, {this.shift = 0});
@@ -281,6 +282,7 @@ class Library extends ChangeNotifier {
   final Dropbox dropbox;
   final appearance = ValueNotifier(ThemeMode.dark);
   ChordNotation chordNotation = ChordNotation.original;
+  final sectionStyles = ValueNotifier(const SectionStyles());
   SongSource source = _demo;
   List<Song> songs = [];
   Map<String, Song> byId = {};
@@ -317,6 +319,7 @@ class Library extends ChangeNotifier {
         chordNotation =
             ChordNotation.values.asNameMap()[prefs['chordNotation']] ??
             ChordNotation.original;
+        sectionStyles.value = SectionStyles.fromJson(prefs['sectionStyles']);
       }
       final edits = await storage.read('song-edits');
       if (edits != null) _songEdits.addAll(edits.cast<String, String>());
@@ -363,9 +366,16 @@ class Library extends ChangeNotifier {
     _save();
   }
 
+  void setSectionStyles(SectionStyles styles) {
+    if (sectionStyles.value == styles) return;
+    sectionStyles.value = styles;
+    _save();
+  }
+
   @override
   void dispose() {
     appearance.dispose();
+    sectionStyles.dispose();
     super.dispose();
   }
 
@@ -1126,6 +1136,7 @@ class Library extends ChangeNotifier {
       'shifts': songShifts,
       'themeMode': appearance.value.name,
       'chordNotation': chordNotation.name,
+      'sectionStyles': sectionStyles.value.toJson(),
       'newestSetlistsFirst': _newestSetlistsFirst,
     });
     _pendingSave = _pendingSave.then((_) async {

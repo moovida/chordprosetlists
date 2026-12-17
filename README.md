@@ -69,6 +69,7 @@ Under **Chord notation**, choose **B/H (German)** to display B♭ as B and B nat
 - Open a song directly or select **Play set**. On desktop, the title and controls share a compact overlay in the normal app window. Use **Back** to return to the library or setlist. On mobile, playback opens fullscreen. Tap the sheet to show or hide the controls.
 - Swipe left or right or use the keyboard arrow keys to change songs. Playback from the library follows the current search and sort order. With the controls visible, you can also use the on-screen arrows or tap the song counter to jump to another song.
 - On phones, songs open in scroll mode with lyrics wrapped to the screen width. **Fit whole song** is available in the song controls. In scroll mode you can adjust text size with the size buttons, and the piano button toggles chords.
+- Tablature starts hidden. Songs with `{start_of_tab}` or `{sot}` blocks have a **TAB** button that shows or hides tabs for that song during playback. Chord grids stay visible.
 - Tap the key to transpose. When a chart omits its key, the dialog uses the first chord as a transposition reference. **Apply** changes the key for the current playback session. Select **Save** to transpose the chords and write the new key into the ChordPro file. Every setlist then uses the updated chart. Downloaded pCloud charts are saved as separate offline ChordPro files.
 
 ## Editing charts

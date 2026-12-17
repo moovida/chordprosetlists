@@ -9,6 +9,7 @@ import 'editor.dart';
 import 'import_song.dart';
 import 'library.dart';
 import 'performance.dart';
+import 'section_styles_dialog.dart';
 import 'setlist_export.dart';
 import 'theme.dart';
 
@@ -51,12 +52,19 @@ class _ChordProSetlistsAppState extends State<ChordProSetlistsApp> {
       theme: _lightTheme,
       darkTheme: _darkTheme,
       themeMode: mode,
+      builder: (context, child) => ValueListenableBuilder<SectionStyles>(
+        valueListenable: _library.sectionStyles,
+        builder: (context, styles, _) =>
+            SectionStylesScope(styles: styles, child: child!),
+      ),
       home: _Workspace(library: _library),
     ),
   );
 }
 
 enum _View { songs, sets }
+
+enum _AppearanceAction { sectionStyles }
 
 enum _SetAction { rename, duplicate, exportZip, exportPdf, delete }
 
@@ -137,6 +145,11 @@ class _WorkspaceState extends State<_Workspace> {
                         onAppearance: _library.setThemeMode,
                         notation: _library.chordNotation,
                         onNotation: _library.setChordNotation,
+                        onSectionStyles: () => showSectionStylesDialog(
+                          context,
+                          _library.sectionStyles.value,
+                          _library.setSectionStyles,
+                        ),
                       ),
                       if (_library.busy)
                         const LinearProgressIndicator(minHeight: 2),
@@ -1288,6 +1301,7 @@ class _TopBar extends StatelessWidget {
     required this.onAppearance,
     required this.notation,
     required this.onNotation,
+    required this.onSectionStyles,
   });
 
   final bool wide;
@@ -1300,6 +1314,7 @@ class _TopBar extends StatelessWidget {
   final ValueChanged<ThemeMode> onAppearance;
   final ChordNotation notation;
   final ValueChanged<ChordNotation> onNotation;
+  final VoidCallback onSectionStyles;
 
   @override
   Widget build(BuildContext context) => Container(
@@ -1369,6 +1384,8 @@ class _TopBar extends StatelessWidget {
                 onAppearance(mode);
               case ChordNotation notation:
                 onNotation(notation);
+              case _AppearanceAction.sectionStyles:
+                onSectionStyles();
             }
           },
           itemBuilder: (_) => [
@@ -1398,6 +1415,11 @@ class _TopBar extends StatelessWidget {
               value: ChordNotation.german,
               checked: notation == ChordNotation.german,
               child: const Text('B/H (German)'),
+            ),
+            const PopupMenuDivider(),
+            const PopupMenuItem(
+              value: _AppearanceAction.sectionStyles,
+              child: Text('Chorus & bridge style…'),
             ),
           ],
         ),

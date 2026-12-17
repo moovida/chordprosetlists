@@ -45,6 +45,7 @@ class _PerformanceState extends State<Performance> {
   bool? _fitOverride;
   bool get _fit => _fitOverride ?? !context.compactScreen;
   bool _chords = true;
+  final _songsShowingTabs = <String>{};
   bool _controlsVisible = false;
   double _zoom = 1;
 
@@ -232,6 +233,7 @@ class _PerformanceState extends State<Performance> {
         notation: widget.notation,
         shift: item.shift,
         showChords: _chords,
+        showTabs: _songsShowingTabs.contains(song.id),
         fit: _fit,
         zoom: _zoom,
       ),
@@ -271,6 +273,7 @@ class _PerformanceState extends State<Performance> {
 
   List<Widget> _chartActions(PerformanceItem item) {
     final song = item.song;
+    final tabsVisible = _songsShowingTabs.contains(song?.id);
     return [
       IconButton(
         tooltip: _chords ? 'Hide chords' : 'Show chords',
@@ -279,6 +282,25 @@ class _PerformanceState extends State<Performance> {
         icon: const Icon(Icons.piano_off_outlined),
         onPressed: () => setState(() => _chords = !_chords),
       ),
+      if (song != null && song.hasTabs)
+        IconButton(
+          tooltip: tabsVisible ? 'Hide tabs' : 'Show tabs',
+          isSelected: tabsVisible,
+          icon: Text(
+            'TAB',
+            style: TextStyle(
+              fontWeight: FontWeight.bold,
+              color: tabsVisible ? context.palette.accent : null,
+            ),
+          ),
+          onPressed: () => setState(() {
+            if (tabsVisible) {
+              _songsShowingTabs.remove(song.id);
+            } else {
+              _songsShowingTabs.add(song.id);
+            }
+          }),
+        ),
       IconButton(
         tooltip: _fit ? 'Switch to scroll mode' : 'Fit whole song',
         isSelected: _fit,

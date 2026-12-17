@@ -189,7 +189,9 @@ List<pw.Widget> _printLine(
   const chordSize = 10.0;
   final lyricColor = annotation ? PdfColors.grey800 : PdfColors.black;
   final lineText = line.text.replaceAll('\t', '    ');
-  final chordRun = lineText.replaceAll(chordMarker, '').trim().isEmpty;
+  final chordRun =
+      lineText.replaceAll(chordMarker, '').trim().isEmpty ||
+      isChordRepeatLine(lineText);
 
   ({
     double width,
@@ -198,10 +200,12 @@ List<pw.Widget> _printLine(
   })
   layout(String text) {
     final runs = <({String text, double x, bool chord})>[];
+    final repeat = !fixed && isChordRepeatLine(text);
     var lyricX = 0.0;
     var chordEdge = 0.0;
     void lyrics(String value) {
       if (value.isEmpty) return;
+      if (repeat) lyricX = math.max(lyricX, chordEdge);
       runs.add((text: value, x: lyricX, chord: false));
       lyricX += font.stringMetrics(value).advanceWidth * lyricSize;
     }
@@ -236,7 +240,8 @@ List<pw.Widget> _printLine(
     final scale = measured.width > _printWidth
         ? _printWidth / measured.width
         : 1.0;
-    final lyricOffset = measured.chords ? 11.0 : 0.0;
+    final repeat = !fixed && isChordRepeatLine(text);
+    final lyricOffset = measured.chords && !repeat ? 11.0 : 0.0;
     final hasLyrics =
         fixed || text.replaceAll(chordMarker, '').trim().isNotEmpty;
     return pw.SizedBox(
@@ -253,7 +258,8 @@ List<pw.Widget> _printLine(
                   run.text,
                   softWrap: false,
                   style: pw.TextStyle(
-                    fontSize: (run.chord ? chordSize : lyricSize) * scale,
+                    fontSize:
+                        (run.chord || repeat ? chordSize : lyricSize) * scale,
                     color: run.chord ? PdfColors.blueGrey900 : lyricColor,
                   ),
                 ),

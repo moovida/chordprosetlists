@@ -141,3 +141,125 @@ ThemeData chordProSetlistsTheme(Brightness brightness) {
     ),
   );
 }
+
+/// How a chorus or bridge block is highlighted on the chord sheet.
+class SectionStyle {
+  const SectionStyle({this.color, required this.fill, required this.border});
+
+  /// Highlight color for fill and border; null follows the current theme.
+  final Color? color;
+
+  /// Fill opacity, 0 (none) to 1.
+  final double fill;
+
+  /// Border width in sheet points; 0 draws no border.
+  final double border;
+
+  static const chorusDefault = SectionStyle(fill: .10, border: 1.4);
+  static const bridgeDefault = SectionStyle(fill: .09, border: 0);
+
+  Color resolve(Color themeColor) => color ?? themeColor;
+
+  SectionStyle copyWith({
+    Color? color,
+    bool themeColor = false,
+    double? fill,
+    double? border,
+  }) => SectionStyle(
+    color: themeColor ? null : color ?? this.color,
+    fill: fill ?? this.fill,
+    border: border ?? this.border,
+  );
+
+  Map<String, Object?> toJson() => {
+    'color': color?.toARGB32(),
+    'fill': fill,
+    'border': border,
+  };
+
+  static SectionStyle fromJson(Object? json, SectionStyle fallback) {
+    if (json is! Map) return fallback;
+    final color = json['color'];
+    final fill = json['fill'];
+    final border = json['border'];
+    return SectionStyle(
+      color: color is int ? Color(color) : null,
+      fill: fill is num ? fill.toDouble().clamp(0, 1) : fallback.fill,
+      border: border is num ? border.toDouble().clamp(0, 6) : fallback.border,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is SectionStyle &&
+      other.color == color &&
+      other.fill == fill &&
+      other.border == border;
+
+  @override
+  int get hashCode => Object.hash(color, fill, border);
+}
+
+/// Chorus and bridge highlight settings.
+class SectionStyles {
+  const SectionStyles({
+    this.chorus = SectionStyle.chorusDefault,
+    this.bridge = SectionStyle.bridgeDefault,
+  });
+
+  final SectionStyle chorus;
+  final SectionStyle bridge;
+
+  SectionStyles copyWith({SectionStyle? chorus, SectionStyle? bridge}) =>
+      SectionStyles(
+        chorus: chorus ?? this.chorus,
+        bridge: bridge ?? this.bridge,
+      );
+
+  Map<String, Object?> toJson() => {
+    'chorus': chorus.toJson(),
+    'bridge': bridge.toJson(),
+  };
+
+  static SectionStyles fromJson(Object? json) => json is Map
+      ? SectionStyles(
+          chorus: SectionStyle.fromJson(
+            json['chorus'],
+            SectionStyle.chorusDefault,
+          ),
+          bridge: SectionStyle.fromJson(
+            json['bridge'],
+            SectionStyle.bridgeDefault,
+          ),
+        )
+      : const SectionStyles();
+
+  @override
+  bool operator ==(Object other) =>
+      other is SectionStyles &&
+      other.chorus == chorus &&
+      other.bridge == bridge;
+
+  @override
+  int get hashCode => Object.hash(chorus, bridge);
+}
+
+class SectionStylesScope extends InheritedWidget {
+  const SectionStylesScope({
+    super.key,
+    required this.styles,
+    required super.child,
+  });
+
+  final SectionStyles styles;
+
+  static SectionStyles of(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<SectionStylesScope>()
+          ?.styles ??
+      const SectionStyles();
+
+  @override
+  bool updateShouldNotify(SectionStylesScope oldWidget) =>
+      oldWidget.styles != styles;
+}

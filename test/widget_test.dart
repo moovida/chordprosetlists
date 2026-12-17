@@ -38,6 +38,7 @@ e|---|
       );
       expect(song.lines.any((line) => line.kind == LineKind.inline), isTrue);
       expect(song.lines.last.kind, LineKind.fixed);
+      expect(song.hasTabs, isTrue);
       expect(transposeChord('F/A', -2, flats: true), 'Eb/G');
       expect(transposeChord('C#7/G#', 1), 'D7/A');
       expect(transposeChord('A6/9', 2), 'B6/9');
@@ -947,6 +948,59 @@ Bridge:
     expect(find.text('F#m'), findsOneWidget);
     expect(library.resolve(entry)?.key, 'F#m');
     expect(chart.readAsStringSync(), '{key: F#m}\r\n$body');
+  });
+
+  testWidgets('tabs start hidden and only songs with tabs offer the toggle', (
+    tester,
+  ) async {
+    const grid = '{sog}\n| C G |\n{eog}';
+    final song = Song.parse(
+      'riff.pro',
+      'Lyrics\n\n{start_of_tab}\ne|--0--|\n{end_of_tab}\n\n$grid',
+    );
+    final other = Song.parse('grid.pro', '$grid\n{sot}\n\n{eot}');
+    expect(song.linesWithoutTabs.map((line) => line.text), [
+      'Lyrics',
+      '',
+      '| C G |',
+    ]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Performance(
+          items: [
+            PerformanceItem(song, song.title, 0),
+            PerformanceItem(other, other.title, 0),
+          ],
+          start: 0,
+          onSaveKey: (_, _) async => throw UnimplementedError(),
+          onEdit: (_) async => null,
+        ),
+      ),
+    );
+    Iterable<String?> labels() {
+      final sheet = _sheetPaint();
+      final painter = tester.widget<CustomPaint>(sheet).painter!;
+      return painter.semanticsBuilder!(tester.getSize(sheet)).map(
+        (row) => row.properties.label,
+      );
+    }
+
+    Future<void> tapControl(String tooltip) async {
+      await tester.tap(find.byTooltip(tooltip));
+      await tester.pumpAndSettle();
+    }
+
+    await tester.tap(find.byType(PageView));
+    await tester.pumpAndSettle();
+    expect(labels(), ['Lyrics', '| C G |']);
+    await tapControl('Show tabs');
+    expect(labels(), ['Lyrics', 'e|--0--|', '| C G |']);
+    await tapControl('Next song');
+    expect(find.text('TAB'), findsNothing);
+    expect(labels(), ['| C G |']);
+    await tapControl('Previous song');
+    await tapControl('Hide tabs');
+    expect(labels(), ['Lyrics', '| C G |']);
   });
 
   testWidgets('centers and highlights the current song in the picker', (

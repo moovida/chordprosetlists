@@ -14,11 +14,21 @@ enum LineKind {
 enum ChordNotation { original, german }
 
 class SheetLine {
-  const SheetLine(this.text, this.kind, {this.chorus = false});
+  const SheetLine(
+    this.text,
+    this.kind, {
+    this.chorus = false,
+    this.bridge = false,
+    this.isTab = false,
+  });
 
   final String text;
   final LineKind kind;
   final bool chorus;
+
+  /// Inside a `{start_of_bridge}` block; drawn with a lighter band than chorus.
+  final bool bridge;
+  final bool isTab;
 
   bool get isGap => kind == LineKind.space || kind == LineKind.divider;
 
@@ -45,6 +55,24 @@ class Song {
   final String? capo;
   final List<SheetLine> lines;
   final List<String> tags;
+
+  late final bool hasTabs = lines.any((line) => line.isTab && !line.isGap);
+
+  Iterable<SheetLine> get linesWithoutTabs sync* {
+    SheetLine? gap;
+    var hasContent = false;
+    for (final line in lines) {
+      if (line.isTab) continue;
+      if (line.isGap) {
+        if (hasContent && gap?.kind != LineKind.divider) gap = line;
+        continue;
+      }
+      if (gap != null) yield gap;
+      gap = null;
+      yield line;
+      hasContent = true;
+    }
+  }
 
   late final bool germanNotes =
       (key?.startsWith('H') ?? false) ||
@@ -244,10 +272,23 @@ class Song {
     final lines = <SheetLine>[];
     final tags = <String>[];
     var chorus = false;
+    var bridge = false;
     var fixed = false;
+    var inTab = false;
     var blankRows = 0;
     final lastChorus = <SheetLine>[];
     void addLine(SheetLine line) {
+      if (inTab) {
+        line = SheetLine(
+          line.text,
+          line.kind,
+          chorus: line.chorus,
+          bridge: line.bridge,
+          isTab: true,
+        );
+      } else if (bridge && !line.chorus && !line.bridge) {
+        line = SheetLine(line.text, line.kind, bridge: true);
+      }
       lines.add(line);
       if (chorus && line.chorus) lastChorus.add(line);
     }
@@ -353,17 +394,47 @@ class Song {
             }
           case 'sot':
           case 'start_of_tab':
+            // Separate tab staves written as consecutive blocks.
+            if (lines.lastOrNull case final previous?
+                when !previous.isGap && previous.kind != LineKind.section) {
+              lines.add(
+                SheetLine(
+                  '',
+                  LineKind.space,
+                  chorus: chorus,
+                  bridge: bridge,
+                  isTab: previous.isTab,
+                ),
+              );
+            }
+            inTab = true;
+            fixed = true;
           case 'sog':
           case 'start_of_grid':
+            inTab = false;
             fixed = true;
           case 'eot':
           case 'end_of_tab':
           case 'eog':
           case 'end_of_grid':
+            inTab = false;
             fixed = false;
+          case 'sob':
+          case 'start_of_bridge':
+            bridge = !chorus;
+            if (value.isNotEmpty && !_genericSection.hasMatch(value)) {
+              addLine(SheetLine(value, LineKind.section, chorus: chorus));
+            }
+          case 'eob':
+          case 'end_of_bridge':
+            bridge = false;
+            if (lines.lastOrNull case final gap? when gap.isGap && gap.bridge) {
+              lines
+                ..removeLast()
+                ..add(SheetLine('', gap.kind));
+            }
           case 'sov':
           case 'start_of_verse':
-          case 'start_of_bridge':
           case 'start_of_part':
             if (value.isNotEmpty && !_genericSection.hasMatch(value)) {
               addLine(SheetLine(value, LineKind.section, chorus: chorus));
@@ -515,6 +586,27 @@ final _germanH = RegExp(r'\[H(?:[m#b♯♭0-9+°øΔ/]|\])|/H(?:[b#♯♭/]|\])'
 final chordMarker = RegExp(r'\[([^\[\]]+)\]');
 
 final _chordWhitespace = RegExp(r'\s');
+final _repeatMarker = RegExp(
+  r'^\(?\s*(?:[x×]\s*\d+|\d+\s*[x×])\s*\)?$',
+  caseSensitive: false,
+);
+
+/// Whether [text] is a chord-only run followed by a repeat count, such as
+/// `[A] [D] x3`, `[A] [D] 3x` or `[A] [D] (x3)`. Such lines render the count
+/// on the chord row instead of as a lyric beneath it.
+bool isChordRepeatLine(String text) {
+  final matches = chordMarker.allMatches(text);
+  if (matches.isEmpty) return false;
+  final last = matches.last;
+  if (text
+      .substring(0, last.start)
+      .replaceAll(chordMarker, '')
+      .trim()
+      .isNotEmpty) {
+    return false;
+  }
+  return _repeatMarker.hasMatch(text.substring(last.end).trim());
+}
 
 /// Chords keep their original lyric offsets, but only move lyrics at a word
 /// boundary when extra space is needed.

@@ -14,6 +14,7 @@ class ChordSheet extends StatelessWidget {
     required this.song,
     required this.shift,
     required this.showChords,
+    this.showTabs = false,
     required this.fit,
     required this.zoom,
     this.notation = ChordNotation.original,
@@ -22,6 +23,7 @@ class ChordSheet extends StatelessWidget {
   final Song song;
   final int shift;
   final bool showChords;
+  final bool showTabs;
   final bool fit;
   final double zoom;
   final ChordNotation notation;
@@ -31,6 +33,7 @@ class ChordSheet extends StatelessWidget {
     builder: (context, constraints) {
       final direction = Directionality.of(context);
       final palette = context.palette;
+      final styles = SectionStylesScope.of(context);
       final width = constraints.maxWidth;
       final height = constraints.maxHeight;
       if (width <= 0 || height <= 0) return const SizedBox.shrink();
@@ -39,6 +42,7 @@ class ChordSheet extends StatelessWidget {
         song,
         shift,
         showChords,
+        showTabs,
         direction,
         palette,
         notation,
@@ -47,7 +51,13 @@ class ChordSheet extends StatelessWidget {
             : null,
       );
       if (geometry.rows.isEmpty) {
-        return const Center(child: Text('This song has no sheet content.'));
+        return Center(
+          child: Text(
+            song.hasTabs && !showTabs
+                ? 'Use Show tabs in the song controls to view this song.'
+                : 'This song has no sheet content.',
+          ),
+        );
       }
       final size = Size(width, height);
       final arrangement = fit ? geometry.bestFit(size) : geometry.single;
@@ -64,7 +74,11 @@ class ChordSheet extends StatelessWidget {
             arrangement,
             scale,
             direction,
-            palette.chorusFrame,
+            (
+              style: styles.chorus,
+              color: styles.chorus.resolve(palette.chorusFrame),
+            ),
+            (style: styles.bridge, color: styles.bridge.resolve(palette.muted)),
             palette.muted.withValues(alpha: .55),
           ),
         ),
@@ -97,6 +111,8 @@ class _Glyph {
   double get right => x + painter.width;
 }
 
+enum _Frame { none, chorus, bridge }
+
 class _Row {
   _Row(this.blocks, this.height, this.line);
 
@@ -104,7 +120,13 @@ class _Row {
   final double height;
   final SheetLine line;
 
-  bool get framed => line.chorus || line.isChorusComment;
+  bool get framed => frame != _Frame.none;
+
+  _Frame get frame => line.chorus || line.isChorusComment
+      ? _Frame.chorus
+      : line.bridge
+      ? _Frame.bridge
+      : _Frame.none;
 
   late final double width =
       blocks.fold<double>(0, (max, glyph) => math.max(max, glyph.right)) +
@@ -116,12 +138,14 @@ class _Geometry {
     Song song,
     int shift,
     bool showChords,
+    bool showTabs,
     TextDirection direction,
     AppPalette palette,
     ChordNotation notation, {
     double? wrapWidth,
   }) : rows = [
-         for (final line in song.lines)
+         for (final line
+             in showTabs || !song.hasTabs ? song.lines : song.linesWithoutTabs)
            if (line.kind != LineKind.inline &&
                (showChords ||
                    line.kind != LineKind.lyrics ||
@@ -190,7 +214,9 @@ class _Geometry {
 
     // Only chord runs can break between adjacent chord markers. Lyrics break
     // at whitespace so bracketed chords and mid-word chord changes stay intact.
-    final chordRun = line.text.replaceAll(chordMarker, '').trim().isEmpty;
+    final chordRun =
+        line.text.replaceAll(chordMarker, '').trim().isEmpty ||
+        isChordRepeatLine(line.text);
     final breaks = [
       for (final token in _wrapTokens.allMatches(line.text))
         if (token.end < line.text.length &&
@@ -205,6 +231,7 @@ class _Geometry {
         line.text.substring(start, end).trim(),
         line.kind,
         chorus: line.chorus,
+        bridge: line.bridge,
       ),
       formatChord,
       chords,
@@ -272,8 +299,13 @@ class _Geometry {
       case LineKind.lyrics:
         final chorusComment = line.isChorusComment;
         final comment = line.kind == LineKind.comment || chorusComment;
+        // A repeat count shares the chord row, so it takes the chord metrics
+        // to sit on the same baseline.
+        final repeat = chords && isChordRepeatLine(line.text);
         final lyricStyle =
-            (chorusComment
+            (repeat
+                    ? _chord.copyWith(fontWeight: FontWeight.w500)
+                    : chorusComment
                     ? _chorusComment
                     : comment
                     ? _comment
@@ -303,8 +335,11 @@ class _Geometry {
         final runs = chordedLyrics(line.text);
         final hasLyrics = runs.any((run) => run.text.trim().isNotEmpty);
         final inline =
+            repeat ||
             comment &&
-            runs.every((run) => run.chords.every((chord) => chord.offset == 0));
+                runs.every(
+                  (run) => run.chords.every((chord) => chord.offset == 0),
+                );
         final lyricsY = inline || !hasLyrics ? 0.0 : 23.0;
         var x = 0.0;
         var chordEdge = 0.0;
@@ -341,7 +376,7 @@ class _Geometry {
             x = lyric.right;
           }
         }
-        final height = hasLyrics ? (chorusComment ? 34 : 30) : 26;
+        final height = hasLyrics && !repeat ? (chorusComment ? 34 : 30) : 26;
         return _Row(blocks, lyricsY + height, line);
     }
   }
@@ -374,7 +409,7 @@ class _Geometry {
 
     int breakPenalty(int index) {
       final before = rows[index - 1];
-      final crossesChorus = before.framed && rows[index].framed;
+      final crossesChorus = before.framed && rows[index].frame == before.frame;
       return (before.line.isGap ? 0 : 1) + (crossesChorus ? 1 : 0);
     }
 
@@ -430,12 +465,12 @@ class _Geometry {
 
 class _Column {
   _Column(this.rows) {
-    var inChorus = false;
+    var frame = _Frame.none;
     for (final row in rows) {
       width = math.max(width, row.width);
       height += row.height;
-      if (row.framed && !inChorus) height += _chorusPadding.vertical;
-      inChorus = row.framed;
+      if (row.framed && row.frame != frame) height += _chorusPadding.vertical;
+      frame = row.frame;
     }
   }
 
@@ -446,27 +481,31 @@ class _Column {
   // Position only the selected columns. Candidate layouts need just the size.
   late final positions = _positionRows();
 
-  ({List<({_Row row, double top})> rows, List<Rect> frames}) _positionRows() {
+  ({
+    List<({_Row row, double top})> rows,
+    List<({Rect rect, _Frame kind})> frames,
+  })
+  _positionRows() {
     final positions = <({_Row row, double top})>[];
-    final frames = <Rect>[];
+    final frames = <({Rect rect, _Frame kind})>[];
     var top = 0.0;
     double? frameTop;
+    var open = _Frame.none;
     void closeFrame() {
       if (frameTop case final start?) {
         top += _chorusPadding.bottom;
-        frames.add(Rect.fromLTRB(0, start, width, top));
+        frames.add((rect: Rect.fromLTRB(0, start, width, top), kind: open));
         frameTop = null;
+        open = _Frame.none;
       }
     }
 
     for (final row in rows) {
-      if (row.framed) {
-        if (frameTop == null) {
-          frameTop = top;
-          top += _chorusPadding.top;
-        }
-      } else {
-        closeFrame();
+      if (row.frame != open) closeFrame();
+      if (row.framed && frameTop == null) {
+        frameTop = top;
+        open = row.frame;
+        top += _chorusPadding.top;
       }
       positions.add((row: row, top: top));
       top += row.height;
@@ -499,25 +538,38 @@ class _SheetPainter extends CustomPainter {
     this.arrangement,
     this.scale,
     this.direction,
-    this.chorusFrame,
+    this.chorus,
+    this.bridge,
     this.dividerColor,
   );
 
   final _Arrangement arrangement;
   final double scale;
   final TextDirection direction;
-  final Color chorusFrame;
+  final ({SectionStyle style, Color color}) chorus;
+  final ({SectionStyle style, Color color}) bridge;
   final Color dividerColor;
 
   @override
   void paint(Canvas canvas, Size size) {
     canvas.save();
     canvas.scale(scale);
-    final fill = Paint()..color = chorusFrame.withValues(alpha: .10);
-    final outline = Paint()
-      ..color = chorusFrame
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.4;
+    ({Paint fill, Paint? outline}) paints(
+      ({SectionStyle style, Color color}) section,
+    ) => (
+      fill: Paint()
+        ..color = section.color.withValues(alpha: section.style.fill),
+      outline: section.style.border <= 0
+          ? null
+          : (Paint()
+              ..color = section.color
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = section.style.border),
+    );
+    final framePaints = {
+      _Frame.chorus: paints(chorus),
+      _Frame.bridge: paints(bridge),
+    };
     final divider = Paint()
       ..color = dividerColor
       ..strokeWidth = 1.2;
@@ -533,14 +585,14 @@ class _SheetPainter extends CustomPainter {
           divider,
         );
       }
-      for (final frame in column.positions.frames) {
+      for (final (:rect, :kind) in column.positions.frames) {
+        final (:fill, :outline) = framePaints[kind]!;
         final box = RRect.fromRectAndRadius(
-          frame.shift(Offset(left, 0)).deflate(outline.strokeWidth / 2),
+          rect.shift(Offset(left, 0)).deflate((outline?.strokeWidth ?? 0) / 2),
           const Radius.circular(7),
         );
-        canvas
-          ..drawRRect(box, fill)
-          ..drawRRect(box, outline);
+        if (fill.color.a > 0) canvas.drawRRect(box, fill);
+        if (outline != null) canvas.drawRRect(box, outline);
       }
       for (final (:row, :top) in column.positions.rows) {
         final indent = row.framed ? _chorusPadding.left : 0.0;
@@ -601,7 +653,8 @@ class _SheetPainter extends CustomPainter {
   bool shouldRepaint(_SheetPainter oldDelegate) =>
       oldDelegate.arrangement != arrangement ||
       oldDelegate.scale != scale ||
-      oldDelegate.chorusFrame != chorusFrame ||
+      oldDelegate.chorus != chorus ||
+      oldDelegate.bridge != bridge ||
       oldDelegate.dividerColor != dividerColor;
 
   @override

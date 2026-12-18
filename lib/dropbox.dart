@@ -10,7 +10,12 @@ import 'chordpro.dart';
 import 'library.dart';
 
 class Dropbox {
-  static const defaultAppKey = String.fromEnvironment('DROPBOX_APP_KEY');
+  // Public client ID (PKCE flow, no app secret). Override at build time with
+  // --dart-define=DROPBOX_APP_KEY=<key>.
+  static const defaultAppKey = String.fromEnvironment(
+    'DROPBOX_APP_KEY',
+    defaultValue: 'p67k17kltk6vqqp',
+  );
   static const _mobile = MethodChannel('eu.gantdev.chordprosetlists/dropbox');
   static const _timeout = Duration(seconds: 30);
 

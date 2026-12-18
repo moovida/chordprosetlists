@@ -2287,18 +2287,16 @@ class _CloudDialogState extends State<_CloudDialog> {
                   : null,
             ),
           ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _client,
-            autocorrect: false,
-            onChanged: (_) => setState(() {}),
-            decoration: InputDecoration(
-              labelText: widget.dropbox
-                  ? 'Dropbox app key'
-                  : 'pCloud app client ID',
-            ),
-          ),
           if (!widget.dropbox) ...[
+            const SizedBox(height: 12),
+            TextField(
+              controller: _client,
+              autocorrect: false,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(
+                labelText: 'pCloud app client ID',
+              ),
+            ),
             const SizedBox(height: 12),
             Text(
               'Add the redirect URI in pCloud My Apps.',

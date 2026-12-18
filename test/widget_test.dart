@@ -39,14 +39,18 @@ e|---|
       expect(song.lines.any((line) => line.kind == LineKind.inline), isTrue);
       expect(song.lines.last.kind, LineKind.fixed);
       expect(song.hasTabs, isTrue);
-      expect(transposeChord('F/A', -2, flats: true), 'Eb/G');
+      expect(transposeChord('F/A', -2), 'D#/G');
+      expect(transposeChord('A#', 0), 'Bb');
+      expect(transposeChord('Ebm7/Db', 0), 'D#m7/C#');
+      expect(transposeChord('A#', 0, germanDisplay: true), 'B');
+      expect(transposeChord('Eb', 0, germanDisplay: true), 'D#');
       expect(transposeChord('C#7/G#', 1), 'D7/A');
       expect(transposeChord('A6/9', 2), 'B6/9');
       expect(transposeChord('Bridge', 2), 'Bridge');
       expect(transposeChord('Bb', 0), 'Bb');
       final german = Song.parse('german.pro', '{key: Hm}\n[Hm]Hallo [B/F]');
       expect(german.keyLabel(-1), 'Bm');
-      expect(german.formatChord('B/F', 1), 'H/Gb');
+      expect(german.formatChord('B/F', 1), 'H/F#');
       expect(
         song.formatChord('Bbmaj7/B', 0, notation: ChordNotation.german),
         'Bmaj7/H',
@@ -191,6 +195,34 @@ e|---|
     expect(reopened.appearance.value, ThemeMode.light);
     expect(reopened.chordNotation, ChordNotation.german);
     expect(reopened.newestSetlistsFirst, isFalse);
+  });
+
+  test('links unmatched playlist songs once they appear on reload', () async {
+    final workspace = await Directory.systemTemp.createTemp('relink-');
+    addTearDown(() => workspace.delete(recursive: true));
+    final folder = await Directory('${workspace.path}/songs').create();
+    final data = await Directory('${workspace.path}/data').create();
+    await File('${folder.path}/Set.lst').writeAsString(
+      "Set\nOpener - Band\nI Still Haven't Found - U2\n",
+    );
+    await File(
+      '${folder.path}/opener.pro',
+    ).writeAsString('{title: Opener}\n{subtitle: Band}\n[G]A');
+    final song = File('${folder.path}/u2-found.pro');
+    await song.writeAsString('{title: Found}\n{subtitle: U2}\n[A]B');
+    final library = Library(storage: SetlistStorage(data))..busy = false;
+    await library.useFolder(folder.path);
+    final set = library.sets.single;
+    expect(set.entries.map((entry) => entry.songId), ['opener.pro', '']);
+
+    await song.writeAsString(
+      "{title: I Still Haven't Found}\n{subtitle: U2}\n[A]B",
+    );
+    await library.refresh();
+    expect(set.entries.map((entry) => entry.songId), [
+      'opener.pro',
+      'u2-found.pro',
+    ]);
   });
 
   test(
@@ -898,6 +930,30 @@ Bridge:
     );
   });
 
+  testWidgets('reloads new songs from the local folder', (tester) async {
+    final workspace = Directory.systemTemp.createTempSync('reload-folder-');
+    addTearDown(() => workspace.delete(recursive: true));
+    final folder = Directory('${workspace.path}/songs')..createSync();
+    final data = Directory('${workspace.path}/data')..createSync();
+    File('${folder.path}/shore.pro').writeAsStringSync('{t: The Shore}\n[G]A');
+    final library = Library(storage: SetlistStorage(data))..busy = false;
+    await tester.runAsync(() => library.useFolder(folder.path));
+    await tester.pumpWidget(ChordProSetlistsApp(library: library));
+    await tester.pumpAndSettle();
+    expect(find.text('The River'), findsNothing);
+
+    File('${folder.path}/river.pro').writeAsStringSync('{t: The River}\n[D]B');
+    await tester.runAsync(() async {
+      await tester.tap(find.byTooltip('Reload songs from disk'));
+      for (var attempt = 0; attempt < 100 && library.busy; attempt++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    });
+    await tester.pumpAndSettle();
+    expect(library.byId['river.pro']?.title, 'The River');
+    expect(find.text('The River'), findsOneWidget);
+  });
+
   testWidgets('sets the chart key from the setlist song menu', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
@@ -1135,7 +1191,7 @@ Bridge:
     await tester.tap(find.byTooltip('Up one semitone'));
     await tester.tap(find.text('Apply'));
     await tester.pumpAndSettle();
-    expect(find.text('Ab'), findsOneWidget);
+    expect(find.text('G#'), findsOneWidget);
     expect(set.entries[1].shift, 0);
     expect(
       shore.readAsStringSync(),
@@ -1146,9 +1202,9 @@ Bridge:
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Next song'));
     await tester.pumpAndSettle();
-    expect(find.text('Ab'), findsOneWidget);
+    expect(find.text('G#'), findsOneWidget);
 
-    await tester.tap(find.text('Ab'));
+    await tester.tap(find.text('G#'));
     await tester.pumpAndSettle();
     await tester.runAsync(() async {
       await tester.tap(find.text('Save'));
@@ -1161,7 +1217,7 @@ Bridge:
     expect(set.entries[1].shift, 0);
     expect(
       shore.readAsStringSync(),
-      '{t: The Shore}\n{key: Ab}\n[Ab]Along the shore',
+      '{t: The Shore}\n{key: G#}\n[G#]Along the shore',
     );
 
     await tester.tap(find.byTooltip('Back'));
@@ -1172,7 +1228,7 @@ Bridge:
     await tester.pumpAndSettle();
     final sheet = tester.widget<ChordSheet>(find.byType(ChordSheet));
     expect(sheet.shift, 0);
-    expect(sheet.song.key, 'Ab');
+    expect(sheet.song.key, 'G#');
     expect(tester.takeException(), isNull);
   });
 

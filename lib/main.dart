@@ -141,6 +141,10 @@ class _WorkspaceState extends State<_Workspace> {
                         source: _library.source.locationLabel,
                         busy: _library.busy,
                         onSource: _showSources,
+                        onReload:
+                            Library.desktop && _library.source.kind == 'local'
+                            ? _library.refresh
+                            : null,
                         appearance: _library.appearance.value,
                         onAppearance: _library.setThemeMode,
                         notation: _library.chordNotation,
@@ -645,7 +649,10 @@ class _WorkspaceState extends State<_Workspace> {
     onSelected: (action) => _setAction(set, action),
     itemBuilder: (_) => [
       const PopupMenuItem(value: _SetAction.rename, child: Text('Rename')),
-      const PopupMenuItem(value: _SetAction.duplicate, child: Text('Duplicate')),
+      const PopupMenuItem(
+        value: _SetAction.duplicate,
+        child: Text('Duplicate'),
+      ),
       const PopupMenuDivider(),
       PopupMenuItem(
         value: _SetAction.exportZip,
@@ -741,18 +748,16 @@ class _WorkspaceState extends State<_Workspace> {
         if (location == null) return;
       }
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('$type export saved.')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$type export saved.')));
       }
     } catch (error) {
       if (mounted) {
         final message = error is LibraryException
             ? error.message
             : 'Could not export the setlist as $type.';
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(message)),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(message)));
       }
     } finally {
       if (mounted) setState(() => _exporting = false);
@@ -1297,6 +1302,7 @@ class _TopBar extends StatelessWidget {
     required this.source,
     required this.busy,
     required this.onSource,
+    this.onReload,
     required this.appearance,
     required this.onAppearance,
     required this.notation,
@@ -1310,6 +1316,7 @@ class _TopBar extends StatelessWidget {
   final String source;
   final bool busy;
   final VoidCallback onSource;
+  final VoidCallback? onReload;
   final ThemeMode appearance;
   final ValueChanged<ThemeMode> onAppearance;
   final ChordNotation notation;
@@ -1363,6 +1370,12 @@ class _TopBar extends StatelessWidget {
             ],
           ),
         ),
+        if (onReload != null)
+          IconButton(
+            tooltip: 'Reload songs from disk',
+            onPressed: busy ? null : onReload,
+            icon: const Icon(Icons.refresh),
+          ),
         IconButton(
           tooltip: 'Library sources',
           onPressed: busy ? null : onSource,

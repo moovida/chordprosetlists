@@ -92,7 +92,6 @@ class Song {
   }) => transposeChord(
     chord,
     shift,
-    flats: key == null ? null : prefersFlats(key, shift, german: germanNotes),
     german: germanNotes,
     germanDisplay: notation == ChordNotation.german,
   );
@@ -497,7 +496,9 @@ String decodeSong(List<int> bytes) {
   }
 }
 
-const sharpNotes = [
+/// Preferred spelling for each pitch: sharps everywhere except Bb (shown as
+/// B in German notation, see [noteName]).
+const noteNames = [
   'C',
   'C#',
   'D',
@@ -507,20 +508,6 @@ const sharpNotes = [
   'F#',
   'G',
   'G#',
-  'A',
-  'A#',
-  'B',
-];
-const flatNotes = [
-  'C',
-  'Db',
-  'D',
-  'Eb',
-  'E',
-  'F',
-  'Gb',
-  'G',
-  'Ab',
   'A',
   'Bb',
   'B',
@@ -737,20 +724,10 @@ int? pitchOf(String? value, {bool german = false}) {
       12;
 }
 
-bool prefersFlats(String? key, int shift, {bool german = false}) {
-  final pitch = pitchOf(key, german: german);
-  if (pitch == null) return false;
-  final root = _note.firstMatch(key!)!;
-  final minor = _minorMode.hasMatch(key.substring(root.end).trimLeft());
-  final majorPitch = (pitch + shift + (minor ? 3 : 0)) % 12;
-  return {1, 3, 5, 8, 10}.contains(majorPitch) ||
-      majorPitch == 6 && (key.contains('b') || key.contains('♭'));
-}
-
-String noteName(int pitch, {required bool flats, bool german = false}) {
+String noteName(int pitch, {bool german = false}) {
   if (german && pitch == 10) return 'B';
   if (german && pitch == 11) return 'H';
-  return (flats ? flatNotes : sharpNotes)[pitch];
+  return noteNames[pitch];
 }
 
 RegExpMatch? _parseChord(String chord) {
@@ -795,32 +772,20 @@ String setSourceKey(String source, String key) {
 String transposeChord(
   String chord,
   int shift, {
-  bool? flats,
   bool german = false,
   bool germanDisplay = false,
 }) {
-  final unchangedPitch = shift % 12 == 0;
-  if (unchangedPitch && !germanDisplay) return chord;
   final matched = _parseChord(chord);
   if (matched == null) return chord;
   final suffix = matched[2]!;
   final slash = matched[3]!;
   final root = matched[1]!;
-  final useFlats = flats ?? (root.endsWith('b') || root.endsWith('♭'));
   String transpose(String note) {
-    if (unchangedPitch) {
-      return switch (note) {
-        'Bb' || 'B♭' => 'B',
-        'B' when !german => 'H',
-        _ => note,
-      };
-    }
     final name = _note.firstMatch(note)![1]!;
     final solfege = name.length > 1;
     final pitch = (pitchOf(note, german: german)! + shift) % 12;
     final rotated = noteName(
       pitch,
-      flats: useFlats,
       german: (german || germanDisplay) && !solfege,
     );
     if (!solfege) return rotated;

@@ -1066,7 +1066,30 @@ class Library extends ChangeNotifier {
             )
             .firstOrNull;
         if (linked != null) {
-          if (linked._file!.text == text) continue;
+          if (linked._file!.text == text) {
+            // The list is unchanged, but songs may have been added or renamed
+            // since it was imported: link entries that still have no song.
+            final fresh = {
+              for (final entry in parseEntries(document.labels))
+                entry.label: entry,
+            };
+            final missing = linked.entries.where(
+              (entry) =>
+                  !byId.containsKey(entry.songId) &&
+                  byId.containsKey(fresh[entry.label]?.songId),
+            );
+            if (missing.isNotEmpty) {
+              linked.entries = [
+                for (final entry in linked.entries)
+                  if (byId.containsKey(entry.songId))
+                    entry
+                  else
+                    fresh[entry.label] ?? entry,
+              ];
+              changed = true;
+            }
+            continue;
+          }
           if (_PlaylistDocument(linked._file!.text).title != title) {
             linked.name = title;
           }

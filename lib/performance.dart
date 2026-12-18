@@ -628,7 +628,6 @@ class _KeyDialogState extends State<_KeyDialog> {
                         label: Text(
                           noteName(
                             pitch,
-                            flats: {1, 3, 6, 8, 10}.contains(pitch),
                             german:
                                 widget.song.germanNotes ||
                                 widget.notation == ChordNotation.german,
